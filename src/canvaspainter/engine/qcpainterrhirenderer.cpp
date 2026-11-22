@@ -485,7 +485,8 @@ struct QCRhiCachedPathGroup
 static bool isSameStyle(const QCCachedPathFillProperties &a, const QCCachedPathFillProperties &b)
 {
     return qFuzzyCompare(a.antialias, b.antialias)
-           && a.renderHints == b.renderHints;
+           && a.renderHints == b.renderHints
+           && a.evenOdd == b.evenOdd;
 }
 
 static bool isSameStyle(const QCCachedPathStrokeProperties &a, const QCCachedPathStrokeProperties &b)
@@ -1734,7 +1735,7 @@ void QCPainterRhiRenderer::renderFill(const QCPaint &paint, const QCState &state
 
         QCRhiCachedPathGroup *cpg = &rhiCtx->cachedPathGroups[pti.pathGroup];
         QCRhiCachedPath *cp = &cpg->cachedPaths[QCanvasPathPrivate::get(pti.canvasPath)->serialNumber];
-        const QCCachedPathFillProperties fillProps = fillCacheProps(state);
+        const QCCachedPathFillProperties fillProps = fillCacheProps(state, fillRule);
         if (fillProps.scale != 0.0f && !cp->fill.contains(fillProps)) {
             if (removeUnusedScales(&cp->fill, fillProps, rhiCtx->frameCount, cpg,
                                    [](const QCRhiCachedPathFillData &d) { return d.paths.count(); })) {
@@ -3431,14 +3432,15 @@ int QCPainterRhiRenderer::flagsCacheProps() const
     return flags;
 }
 
-bool QCPainterRhiRenderer::isPathCachedForFill(QCanvasPath *path, int pathGroup, const QCState &state)
+bool QCPainterRhiRenderer::isPathCachedForFill(QCanvasPath *path, int pathGroup, const QCState &state,
+                                               QCanvasPainter::FillRule fillRule)
 {
     auto it = rhiCtx->cachedPathGroups.constFind(pathGroup);
     if (it != rhiCtx->cachedPathGroups.cend()) {
         const QCanvasPathPrivate *pathd = QCanvasPathPrivate::get(path);
         auto pit = it->cachedPaths.constFind(pathd->serialNumber);
         if (pit != it->cachedPaths.cend()) {
-            auto fit = pit->fill.constFind(fillCacheProps(state));
+            auto fit = pit->fill.constFind(fillCacheProps(state, fillRule));
             return fit != pit->fill.cend() && fit->version == QCRhiCachedPathVersion::of(pathd);
         }
     }
@@ -3459,13 +3461,15 @@ bool QCPainterRhiRenderer::isPathCachedForStroke(QCanvasPath *path, int pathGrou
     return false;
 }
 
-QCCachedPathFillProperties QCPainterRhiRenderer::fillCacheProps(const QCState &state) const
+QCCachedPathFillProperties QCPainterRhiRenderer::fillCacheProps(const QCState &state,
+                                                                QCanvasPainter::FillRule fillRule) const
 {
     // See QCCachedPathFillProperties::scale and QCPainterEngine::fill(): the
     // antialiasing fringe is in device pixels.
     const bool fringe = testFlag(QCPainterRhiRenderer::Antialiasing) && state.antialias > 0.0f;
     return { state.antialias, flagsCacheProps(),
-             fringe ? quantizedScale(getAverageScale(state.transform)) : 0.0f };
+             fringe ? quantizedScale(getAverageScale(state.transform)) : 0.0f,
+             fringe && fillRule == QCanvasPainter::FillRule::EvenOdd };
 }
 
 QCCachedPathStrokeProperties QCPainterRhiRenderer::strokeCacheProps(const QCState &state) const

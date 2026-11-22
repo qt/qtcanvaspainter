@@ -15,6 +15,7 @@
 #endif
 #include <qdebug.h>
 #include <QtCore/qscopedvaluerollback.h>
+#include <QtCore/qscopeguard.h>
 #include <float.h>
 
 #include <QtGui/private/qvectorpath_p.h>
@@ -847,7 +848,7 @@ void QCPainterEngine::fill(QCanvasPainter::FillRule fillRule, QCanvasPath *maybe
 
     if (!usingPathCaching) {
         commandsToPaths();
-        expandFill();
+        expandFill(1.0f, fillRule == QCanvasPainter::FillRule::EvenOdd);
 
         const bool ignoreTransform = false;
         const QCPaint fillPaint = getFillPaint(ignoreTransform);
@@ -860,9 +861,9 @@ void QCPainterEngine::fill(QCanvasPainter::FillRule fillRule, QCanvasPath *maybe
             // device pixels, like those of the uncached paths. Otherwise the
             // data is used at all scales, and they are flattened in the units
             // of the points.
-            const bool forScale = m_renderer->fillCacheProps(state).scale != 0.0f;
+            const bool forScale = m_renderer->fillCacheProps(state, fillRule).scale != 0.0f;
             commandsToPaths(forScale ? pixelSize : 1.0f);
-            expandFill(pixelSize);
+            expandFill(pixelSize, fillRule == QCanvasPainter::FillRule::EvenOdd);
         }
 
         const bool ignoreTransform = true;
@@ -1006,7 +1007,7 @@ void QCPainterEngine::fill(const QCanvasPath &path, QCanvasPainter::FillRule fil
         // Caching.
         // In this case data points are untransformed, and transformation is applied in vertex shader.
 
-        const bool pathUpdateRequired = fillCachedPathUpdateRequired(p, pathGroup);
+        const bool pathUpdateRequired = fillCachedPathUpdateRequired(p, pathGroup, fillRule);
         if (pathUpdateRequired) {
             const bool ignoreTransform = true;
             preparePainterPath(path, ignoreTransform);
@@ -1535,9 +1536,12 @@ static float pointsArea(const QCPoints &points, int pointsOffset, int pointsCoun
     return area;
 }
 
-static void reversePoints(QCPoints &points, int pointsOffset, int pointsCount)
+// The first point of a closed path stays first, so that the fills of the paths
+// drawn the other way don't change.
+static void reversePoints(QCPoints &points, int pointsOffset, int pointsCount,
+                          bool isClosed = false)
 {
-    int i = 0;
+    int i = isClosed ? 1 : 0;
     int j = pointsCount - 1;
     while (i < j) {
         std::swap(points[pointsOffset + i], points[pointsOffset + j]);
@@ -1754,9 +1758,135 @@ void QCPainterEngine::tesselateBezier(float x1, float y1, float x2, float y2,
     tesselateBezier(x1234, y1234, x234, y234, x34, y34, x4, y4, (level + 1), flags);
 }
 
-// pixelSize is the size of a device pixel in the units of the points
-void QCPainterEngine::expandFill(float pixelSize)
+// Updates the directions and lengths of the segments of the path
+static void updateSegments(QCPoints &points, const QCPath &path)
 {
+    int p0Index = path.pointsOffset + path.pointsCount - 1;
+    for (int i = 0; i < path.pointsCount; i++) {
+        const int p1Index = path.pointsOffset + i;
+        QCPoint &p0 = points[p0Index];
+        const QCPoint &p1 = points[p1Index];
+        p0.dx = p1.x - p0.x;
+        p0.dy = p1.y - p0.y;
+        p0.len = normalizePoint(&p0.dx, &p0.dy);
+        p0Index = p1Index;
+    }
+}
+
+// Even-odd crossing test of the point (x, y) against the polygon of the path
+static bool pointInPath(const QCPoints &points, const QCPath &path, float x, float y)
+{
+    bool inside = false;
+    int p0Index = path.pointsOffset + path.pointsCount - 1;
+    for (int i = 0; i < path.pointsCount; i++) {
+        const int p1Index = path.pointsOffset + i;
+        const QCPoint &a = points.at(p0Index);
+        const QCPoint &b = points.at(p1Index);
+        if ((a.y > y) != (b.y > y)) {
+            const float cx = a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y);
+            if (x < cx)
+                inside = !inside;
+        }
+        p0Index = p1Index;
+    }
+    return inside;
+}
+
+// The fringe expects solid paths counterclockwise and holes clockwise. With
+// the even-odd rule, a hole is a path inside an odd number of other paths, so
+// reverse the paths going the wrong way. Their indices are added to reversed.
+void QCPainterEngine::orientEvenOddHoles(QVarLengthArray<int> *reversed)
+{
+    const int pCount = ctx.pathsCount;
+    if (pCount < 2)
+        return;
+    // The bounds of the paths, sorted by their left edges
+    QList<QCPathBounds> &bounds = ctx.pathBounds;
+    bounds.resize(pCount);
+    for (int i = 0; i < pCount; i++) {
+        const QCPath &path = ctx.paths.at(i);
+        QCPathBounds &b = bounds[i];
+        b = { FLT_MAX, FLT_MAX, -FLT_MAX, -FLT_MAX, i };
+        for (int j = 0; j < path.pointsCount; j++) {
+            const QCPoint &pt = ctx.points.at(path.pointsOffset + j);
+            b.minX = std::min(b.minX, pt.x);
+            b.minY = std::min(b.minY, pt.y);
+            b.maxX = std::max(b.maxX, pt.x);
+            b.maxY = std::max(b.maxY, pt.y);
+        }
+    }
+    std::sort(bounds.begin(), bounds.end(), [](const QCPathBounds &a, const QCPathBounds &b) {
+        return a.minX < b.minX;
+    });
+    // Inside when the bounds and the sampled points are. Most paths that
+    // cross each other are left as they are.
+    auto isInside = [&](const QCPathBounds &b, const QCPathBounds &otherBounds) {
+        if (otherBounds.minX > b.minX || otherBounds.maxX < b.maxX
+            || otherBounds.minY > b.minY || otherBounds.maxY < b.maxY) {
+            return false;
+        }
+        const QCPath &path = ctx.paths.at(b.index);
+        const QCPath &other = ctx.paths.at(otherBounds.index);
+        if (other.pointsCount <= 2)
+            return false;
+        constexpr int testCount = 4;
+        for (int k = 0; k < testCount; k++) {
+            const QCPoint &pt = ctx.points.at(path.pointsOffset + k * path.pointsCount / testCount);
+            if (!pointInPath(ctx.points, other, pt.x, pt.y))
+                return false;
+        }
+        return true;
+    };
+    // Sweep from left to right. The paths that can contain a path start at or
+    // before it and end at or after it, so only the paths that have started
+    // and not ended are compared. For paths side by side, such as the shapes
+    // of a map, the cost is then about linear in their number.
+    QVarLengthArray<int> active; // indices to bounds
+    int next = 0;
+    for (int k = 0; k < pCount; k++) {
+        const QCPathBounds &b = bounds.at(k);
+        while (next < pCount && bounds.at(next).minX <= b.minX)
+            active.append(next++);
+        const QCPath &path = ctx.paths.at(b.index);
+        bool hole = false;
+        for (qsizetype a = active.size() - 1; a >= 0; --a) {
+            const QCPathBounds &otherBounds = bounds.at(active.at(a));
+            if (otherBounds.maxX < b.minX) {
+                // Ended, also before the paths after this one
+                active[a] = active.last();
+                active.removeLast();
+            } else if (active.at(a) != k && path.pointsCount > 2 && isInside(b, otherBounds)) {
+                hole = !hole;
+            }
+        }
+        if (path.pointsCount <= 2)
+            continue;
+        const float area = pointsArea(ctx.points, path.pointsOffset, path.pointsCount);
+        if (hole ? area > 0.0f : area < 0.0f)
+            reversed->append(b.index);
+    }
+    for (int i : std::as_const(*reversed)) {
+        const QCPath &path = ctx.paths.at(i);
+        reversePoints(ctx.points, path.pointsOffset, path.pointsCount, true);
+        updateSegments(ctx.points, path);
+    }
+}
+
+// pixelSize is the size of a device pixel in the units of the points
+void QCPainterEngine::expandFill(float pixelSize, bool evenOdd)
+{
+    // Reversed only for the fill, restored for later strokes and fills
+    QVarLengthArray<int> reversed;
+    if (evenOdd && m_renderer->testFlag(QCPainterRhiRenderer::Antialiasing) && state.antialias > 0.0f)
+        orientEvenOddHoles(&reversed);
+    const auto restore = qScopeGuard([&] {
+        for (int i : std::as_const(reversed)) {
+            const QCPath &path = ctx.paths.at(i);
+            reversePoints(ctx.points, path.pointsOffset, path.pointsCount, true);
+            updateSegments(ctx.points, path);
+        }
+    });
+
     const float aa = (m_renderer->testFlag(QCPainterRhiRenderer::Antialiasing) ? state.antialias : 0.0f)
                      * pixelSize;
     // Hardcoded miterLimit for fill.
@@ -2468,7 +2598,8 @@ void QCPainterEngine::appendPainterPath(const QCanvasPath &path,
 // to fill vertices generation has changed compared to cached path.
 // Note: excluding the transform, because cached paths do not bake in the
 // transform in the geometry.
-bool QCPainterEngine::fillCachedPathUpdateRequired(QCanvasPath *path, int pathGroup)
+bool QCPainterEngine::fillCachedPathUpdateRequired(QCanvasPath *path, int pathGroup,
+                                                   QCanvasPainter::FillRule fillRule)
 {
     Q_ASSERT(pathGroup != -1);
     QCanvasPathPrivate *pathd = QCanvasPathPrivate::get(path);
@@ -2477,7 +2608,7 @@ bool QCPainterEngine::fillCachedPathUpdateRequired(QCanvasPath *path, int pathGr
     if (pathGroup != cp.pathGroup
         || pathd->pathIterations != cp.pathIterations
         || pathd->commandsCount != cp.commandsCount
-        || !m_renderer->isPathCachedForFill(path, pathGroup, state))
+        || !m_renderer->isPathCachedForFill(path, pathGroup, state, fillRule))
     {
         updateRequired = true;
         cp.pathGroup = pathGroup;

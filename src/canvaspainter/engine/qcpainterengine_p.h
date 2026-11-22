@@ -187,7 +187,8 @@ private:
                          float x3, float y3, float x4, float y4,
                          int level, QCPointFlags flags);
     void enforceWinding(int pointsOffset, int pointsCount, QCanvasPainter::PathWinding winding);
-    void expandFill(float pixelSize = 1.0f);
+    void expandFill(float pixelSize = 1.0f, bool evenOdd = false);
+    void orientEvenOddHoles(QVarLengthArray<int> *reversed);
     void expandStroke(float w, QCanvasPainter::LineCap cap, QCanvasPainter::LineJoin join,
                       float miterLimit, float pixelSize = 1.0f);
     void calculateJoins(float w, QCanvasPainter::LineJoin join, float miterLimit,
@@ -217,7 +218,8 @@ private:
                            qsizetype start,
                            qsizetype count,
                            const QTransform &transform = QTransform());
-    bool fillCachedPathUpdateRequired(QCanvasPath *path, int pathGroup);
+    bool fillCachedPathUpdateRequired(QCanvasPath *path, int pathGroup,
+                                      QCanvasPainter::FillRule fillRule);
     bool strokeCachedPathUpdateRequired(QCanvasPath *path, int pathGroup);
     QCanvasPainter::TextAlign effectiveTextAlign(QStringView text) const;
     void fillPlainRect(const QCPaint &paint, float x, float y, float width, float height);
