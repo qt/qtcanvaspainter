@@ -147,7 +147,8 @@ public:
     void setFlag(RenderFlags flag, bool enable);
     RenderFlags flags() const;
     int flagsCacheProps() const;
-    QCCachedPathFillProperties fillCacheProps(const QCState &state) const;
+    QCCachedPathFillProperties fillCacheProps(const QCState &state,
+                                              QCanvasPainter::FillRule fillRule) const;
     QCCachedPathStrokeProperties strokeCacheProps(const QCState &state) const;
 
     bool renderCreate();
@@ -205,7 +206,8 @@ public:
 #endif
     void renderDelete();
 
-    bool isPathCachedForFill(QCanvasPath *path, int pathGroup, const QCState &state);
+    bool isPathCachedForFill(QCanvasPath *path, int pathGroup, const QCState &state,
+                             QCanvasPainter::FillRule fillRule);
     bool isPathCachedForStroke(QCanvasPath *path, int pathGroup, const QCState &state);
     void removePathGroup(int pathGroup);
 

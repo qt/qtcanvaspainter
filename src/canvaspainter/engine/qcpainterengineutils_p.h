@@ -114,6 +114,15 @@ struct QCPath {
 };
 typedef QVarLengthArray<QCPath> QCPaths;
 
+// The bounds of a path, see QCPainterEngine::orientEvenOddHoles()
+struct QCPathBounds {
+    float minX;
+    float minY;
+    float maxX;
+    float maxY;
+    int index; // in the paths
+};
+
 struct QCState {
     QTransform transform;
     QTransform brushTransform;
@@ -178,13 +187,16 @@ struct QCCachedPathFillProperties
     // this is the scale of the transform rounded by quantizedScale(), otherwise
     // 0. See QCCachedPathStrokeProperties::scale.
     float scale = 0.0f;
+    // See QCPainterEngine::orientEvenOddHoles()
+    bool evenOdd = false;
 };
 
 inline bool operator==(const QCCachedPathFillProperties &a, const QCCachedPathFillProperties &b) noexcept
 {
     return qFuzzyCompare(a.antialias, b.antialias)
            && a.renderHints == b.renderHints
-           && a.scale == b.scale;
+           && a.scale == b.scale
+           && a.evenOdd == b.evenOdd;
 }
 
 inline bool operator!=(const QCCachedPathFillProperties &a, const QCCachedPathFillProperties &b) noexcept
@@ -194,7 +206,7 @@ inline bool operator!=(const QCCachedPathFillProperties &a, const QCCachedPathFi
 
 inline size_t qHash(const QCCachedPathFillProperties &s, size_t seed) noexcept
 {
-    return qHash(s.antialias, seed) ^ s.renderHints ^ qHash(s.scale);
+    return qHash(s.antialias, seed) ^ s.renderHints ^ qHash(s.scale) ^ int(s.evenOdd);
 }
 
 // Variables to determine if related state has changed so that paths, points &
@@ -264,6 +276,8 @@ struct QCContext {
     QList<QCState> states;
     QRectF view;
     QRectF bounds;
+    // Reused by orientEvenOddHoles()
+    QList<QCPathBounds> pathBounds;
     QMatrix4x4 customMatrix;
     QCDebugCounters debugCounters;
     float dpr;

@@ -192,7 +192,8 @@ private:
                          int level, QCPointFlags flags);
     bool enforceWinding(int pointsOffset, int pointsCount, QCanvasPainter::PathWinding winding,
                         bool isClosed);
-    void expandFill(float pixelSize = 1.0f);
+    void expandFill(float pixelSize = 1.0f, bool evenOdd = false);
+    void orientEvenOddHoles(QVarLengthArray<int> *reversed);
     bool dashPaths(bool pointsTransformed, float pixelSize, float halfWidth);
     void expandStroke(QCPaths &paths, int pathsCount, QCPoints &points,
                       float w, QCanvasPainter::LineCap cap, QCanvasPainter::LineJoin join,
@@ -225,7 +226,8 @@ private:
                            qsizetype start,
                            qsizetype count,
                            const QTransform &transform = QTransform());
-    bool fillCachedPathUpdateRequired(QCanvasPath *path, int pathGroup);
+    bool fillCachedPathUpdateRequired(QCanvasPath *path, int pathGroup,
+                                      QCanvasPainter::FillRule fillRule);
     bool strokeCachedPathUpdateRequired(QCanvasPath *path, int pathGroup);
     QCanvasPainter::TextAlign effectiveTextAlign(QStringView text) const;
     void fillPlainRect(const QCPaint &paint, float x, float y, float width, float height);

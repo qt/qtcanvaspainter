@@ -3658,6 +3658,64 @@ void CanvasPainterLancelotCppTests::testAntialiasingFringes2()
     }
 }
 
+void CanvasPainterLancelotCppTests::testEvenOddHoleAntialiasing()
+{
+    // Holes of even-odd fills, with the paths going the same way, must get
+    // the antialiasing on their edges and keep their size, like the solid
+    // paths. Each column with a larger antialias value.
+    static const float antialiasValues[] = { 0.0f, 1.0f, 4.0f, 10.0f };
+    const float cell = width() / 4;
+    for (int col = 0; col < 4; ++col) {
+        painter->setAntialias(antialiasValues[col]);
+        const float cx = cell * col + cell * 0.5f;
+
+        // Ring
+        float cy = cell * 0.5f;
+        painter->setFillStyle(QColor(0, 150, 80));
+        painter->beginPath();
+        painter->circle(cx, cy, 70);
+        painter->circle(cx, cy, 35);
+        painter->fill(QCanvasPainter::FillRule::EvenOdd);
+
+        // Nested squares: a hole with an island inside. Without the winding
+        // enforcement, the second square goes the other way.
+        cy += cell;
+        painter->setFillStyle(QColor(20, 90, 200, 160));
+        painter->setWindingEnforce(false);
+        painter->beginPath();
+        painter->rect(cx - 70, cy - 70, 140, 140);
+        painter->moveTo(cx - 45, cy - 45);
+        painter->lineTo(cx - 45, cy + 45);
+        painter->lineTo(cx + 45, cy + 45);
+        painter->lineTo(cx + 45, cy - 45);
+        painter->closePath();
+        painter->rect(cx - 20, cy - 20, 40, 40);
+        painter->fill(QCanvasPainter::FillRule::EvenOdd);
+        painter->setWindingEnforce(true);
+
+        // Cached path with holes, filled with both rules
+        cy += cell;
+        QCanvasPath path;
+        path.circle(0, 0, 32);
+        path.circle(0, 0, 14);
+        painter->save();
+        painter->translate(cx - 38, cy);
+        painter->setFillStyle(QColor(200, 20, 60));
+        painter->fill(path, QCanvasPainter::FillRule::EvenOdd, 1);
+        painter->translate(76, 0);
+        painter->fill(path, QCanvasPainter::FillRule::NonZero, 1);
+        painter->restore();
+
+        // Overlapping circles, the overlap is a hole
+        cy += cell;
+        painter->setFillStyle(QColor(255, 140, 0, 200));
+        painter->beginPath();
+        painter->circle(cx - 25, cy, 45);
+        painter->circle(cx + 25, cy, 45);
+        painter->fill(QCanvasPainter::FillRule::EvenOdd);
+    }
+}
+
 void CanvasPainterLancelotCppTests::testVectorPathStencilClip()
 {
     auto *painterPriv = QCanvasPainterPrivate::get(painter);

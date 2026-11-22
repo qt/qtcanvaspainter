@@ -80,6 +80,7 @@ private slots:
     void testTextDirection();
     void testAntialiasingFringes();
     void testAntialiasingFringes2();
+    void testEvenOddHoleAntialiasing();
     void testVectorPathStencilClip();    
 
 private:
