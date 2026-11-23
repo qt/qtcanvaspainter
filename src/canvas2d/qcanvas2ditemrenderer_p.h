@@ -95,7 +95,9 @@ private:
     int stringIdx = 0;
     void reset();
 
-    QHash<QString, QCanvasImage> qcImages;
+    // The images by url and flags, the same image can be used with
+    // different repetition and filtering.
+    QHash<std::pair<QString, int>, QCanvasImage> qcImages;
     QHash<uint, QCanvas2DItem::ImageData> imageData;
 
     QList<QCanvas2DContext::PaintCommand> commands;

@@ -3775,6 +3775,7 @@ void CanvasPainterLancelotCppTests::testVectorPathStencilClip()
 }
 
 // The custom brushes of the shaders/*brush.* files, built into brush files.
+// data/canvas2d/custombrushes.qml draws the same with Canvas2D.
 void CanvasPainterLancelotCppTests::testCustomBrushes()
 {
     painter->setTextAlign(QCanvasPainter::TextAlign::Left);

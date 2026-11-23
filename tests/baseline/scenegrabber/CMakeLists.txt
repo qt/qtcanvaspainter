@@ -25,3 +25,27 @@ qt6_add_qml_module(canvaspainter_qmlscenegrabber
     NO_GENERATE_PLUGIN_SOURCE
     RESOURCE_PREFIX "/"
 )
+
+# The brushes of data/canvas2d/custombrushes.qml, the same as in the C++ tests
+set(shaders_dir "${CMAKE_CURRENT_SOURCE_DIR}/../canvaspainting/shaders")
+qt_add_canvas_brush(canvaspainter_qmlscenegrabber glowbrush
+    FRAGMENT "${shaders_dir}/glowbrush.frag"
+    PREFIX "/"
+)
+qt_add_canvas_brush(canvaspainter_qmlscenegrabber stripebrush
+    FRAGMENT "${shaders_dir}/stripebrush.frag"
+    PREFIX "/brushes"
+)
+qt_add_canvas_brush(canvaspainter_qmlscenegrabber texturebrush
+    FRAGMENT "${shaders_dir}/texturebrush.frag"
+    PREFIX "/brushes"
+)
+qt_add_canvas_brush(canvaspainter_qmlscenegrabber canvasbrush
+    FRAGMENT "${shaders_dir}/canvasbrush.frag"
+    PREFIX "/brushes"
+)
+qt_add_canvas_brush(canvaspainter_qmlscenegrabber wavebrush
+    FRAGMENT "${shaders_dir}/wavebrush.frag"
+    VERTEX "${shaders_dir}/wavebrush.vert"
+    PREFIX "/brushes"
+)

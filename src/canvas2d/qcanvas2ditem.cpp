@@ -621,6 +621,12 @@ void QCanvas2DItem::checkAnimationCallbacks()
         polish();
 }
 
+QUrl QCanvas2DItem::resolvedUrl(const QUrl &url) const
+{
+    Q_D(const QCanvas2DItem);
+    return d->baseUrl.resolved(url);
+}
+
 QQmlRefPointer<QCanvas2DPixmap> QCanvas2DItem::loadedPixmap(const QUrl& url, QSizeF sourceSize)
 {
     Q_D(QCanvas2DItem);

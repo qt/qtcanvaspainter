@@ -205,6 +205,10 @@ ApplicationWindow {
                 name: "Line Dashes"
                 testId: 207
             }
+            ListElement {
+                name: "Custom Brushes"
+                testId: 208
+            }
         }
 
         Component {

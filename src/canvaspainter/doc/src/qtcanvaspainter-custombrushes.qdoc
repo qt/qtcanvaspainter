@@ -144,12 +144,42 @@
     brushes with running animations are drawn. These are full updates, also
     calling QCanvasPainterItemRenderer::synchronizeData().
 
+    \section1 Canvas2D
+
+    In \l{Canvas2D}, Canvas2DContext::createCustomBrush() creates a brush
+    from a brush file. The uniforms are set by name, and image patterns
+    created with Canvas2DContext::createPattern() can be used as textures.
+    The options of createPattern() enable mipmaps and turn off smoothing:
+
+    \code
+        property custombrush2d waveBrush
+
+        onPaint: {
+            const ctx = getContext("2d");
+            if (!waveBrush.isValid()) {
+                waveBrush = ctx.createCustomBrush(":/brushes/WaveBrush.qcb");
+                waveBrush.setUniformValue("tiles", 6);
+                waveBrush.setTexture("logo", ctx.createPattern("logo.png", "no-repeat",
+                                                               { mipmaps: true }));
+                waveBrush.setAnimationRunning(true);
+            }
+            ctx.fillStyle = waveBrush;
+            ctx.fillRect(20, 20, 300, 100);
+        }
+    \endcode
+
+    Like in C++, each brush has its own animation. The brush is kept in a
+    property, so that its animation continues in the next paints. Running
+    animations keep the canvas rendering without painting again.
+
     \section1 Examples
 
     \list
     \li \l{Qt Canvas Painter - Gallery Example} contains animated brushes for
         shapes and text.
+    \li \l{Qt Canvas 2D - Canvas 2D Tester Example} uses brush files and a
+        brush with a texture in \l{Canvas2D}.
     \endlist
 
-    \sa QCanvasCustomBrush, qt_add_canvas_brush
+    \sa QCanvasCustomBrush, qt_add_canvas_brush, custombrush2d
 */

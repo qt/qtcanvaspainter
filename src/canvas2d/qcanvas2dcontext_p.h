@@ -22,6 +22,7 @@
 #include <QtCanvasPainter/qcanvasbrush.h>
 #include <QtCanvasPainter/qcanvaspath.h>
 #include <QtCanvasPainter/qcanvasboxshadow.h>
+#include <QtCanvasPainter/qcanvascustombrush.h>
 
 #include <QtQml/qqml.h>
 #include <QtQml/qqmlcomponent.h>
@@ -34,6 +35,10 @@
 #include <QtCore/qstring.h>
 #include <QtCore/qstack.h>
 #include <QtCore/qqueue.h>
+#include <QtCore/qcache.h>
+#include <QtCore/qhash.h>
+
+#include <array>
 
 
 QT_BEGIN_NAMESPACE
@@ -160,11 +165,15 @@ public:
         }
 
         QPainterPath clipPath;
+        // Either the color or the brush is in use, the other one is invalid
         QCanvasBrush strokeStyle;
         QCanvasBrush fillStyle;
         QTransform transform;
         QColor strokeColor;
         QColor fillColor;
+        // The values assigned to strokeStyle and fillStyle, for the getters
+        QV4::PersistentValue strokeStyleValue;
+        QV4::PersistentValue fillStyleValue;
         bool clip:1;
         bool highQualityStroking:1;
         bool windingEnforce:1;
@@ -240,18 +249,21 @@ public:
     QQmlRefPointer<QCanvas2DPixmap> createPixmap(const QUrl& url, QSizeF sourceSize = QSizeF());
     void setGrabbedImage(const QImage& grab);
     void addImagePattern(const QCanvasImagePattern &pattern, const QString &url, const QImage &image, QCanvasPainter::ImageFlags flags);
+    QCanvasCustomBrush createCustomBrush(const QString &brushFile);
 
     State state;
     QStack<QCanvas2DContext::State> m_stateStack;
     QCanvas2DItem *m_canvas = nullptr;
     QCanvas2DCommandBuffer *m_buffer = nullptr;
     QPainterPath m_path; // TODO: Remove or make QCanvasPath?
-    QV4::PersistentValue m_fillStyle;
-    QV4::PersistentValue m_strokeStyle;
     QV4::PersistentValue m_v4path;
     QV4::ExecutionEngine *m_v4engine;
     QV4::PersistentValue m_v4value;
     QImage m_grabbedImage;
+    // Brushes by their files, so that each paint shares the loaded shaders
+    QCache<QString, QCanvasCustomBrush> m_customBrushes;
+    // The files of the brushes that failed to load, see fileStamp()
+    QHash<QString, std::array<qint64, 3>> m_failedBrushStamps;
     bool m_grabbed:1;
 };
 

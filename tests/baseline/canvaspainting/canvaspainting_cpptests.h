@@ -83,7 +83,7 @@ private slots:
     void testEvenOddHoleAntialiasing();
     void testVectorPathStencilClip();    
 
-    // custom brushes
+    // custom brushes, see data/canvas2d/custombrushes.qml for the same with Canvas2D
     void testCustomBrushes();
 
 private:

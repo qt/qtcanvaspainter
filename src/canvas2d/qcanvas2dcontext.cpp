@@ -27,6 +27,7 @@
 
 #include <QtQml/qqmlinfo.h>
 #include <QtQml/qqmlengine.h>
+#include <QtQml/qqmlfile.h>
 #include <QtQml/private/qv4arrayobject_p.h>
 #include <QtQml/private/qv4domerrors_p.h>
 #include <QtQml/private/qv4engine_p.h>
@@ -37,6 +38,9 @@
 #include <QtQml/private/qv4objectproto_p.h>
 #include <QtQml/private/qv4scopedvalue_p.h>
 
+#include <QtCore/qdatetime.h>
+#include <QtCore/qdir.h>
+#include <QtCore/qfileinfo.h>
 #include <QtCore/qmath.h>
 #include <QtCore/qlist.h>
 #include <QtCore/qnumeric.h>
@@ -289,6 +293,7 @@ public:
         o->defineDefaultProperty(QStringLiteral("setTransform"), method_setTransform, 0);
         o->defineDefaultProperty(QStringLiteral("getTransform"), method_getTransform, 0);
         o->defineDefaultProperty(QStringLiteral("createPattern"), method_createPattern, 0);
+        o->defineDefaultProperty(QStringLiteral("createCustomBrush"), method_createCustomBrush, 1);
         o->defineDefaultProperty(QStringLiteral("stroke"), method_stroke, 0);
         o->defineDefaultProperty(QStringLiteral("measureText"), method_measureText, 0);
         o->defineDefaultProperty(QStringLiteral("fill"), method_fill, 0);
@@ -376,6 +381,7 @@ public:
     static QV4::ReturnedValue method_createTransform2D(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
     static QV4::ReturnedValue method_drawBoxShadow(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
     static QV4::ReturnedValue method_createPattern(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
+    static QV4::ReturnedValue method_createCustomBrush(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
     static QV4::ReturnedValue method_clearRect(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
     static QV4::ReturnedValue method_fillRect(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
     static QV4::ReturnedValue method_strokeRect(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
@@ -1969,6 +1975,7 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_globalCompositeOperation(const
     \sa createBoxShadow()
     \sa createPattern()
     \sa createGridPattern()
+    \sa createCustomBrush()
     \sa strokeStyle
  */
 QV4::ReturnedValue QCanvasJSContext2D::method_get_fillStyle(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
@@ -1984,7 +1991,7 @@ QV4::ReturnedValue QCanvasJSContext2D::method_get_fillStyle(const QV4::FunctionO
             RETURN_RESULT(scope.engine->newString(color.name(QColor::HexRgb)));
         RETURN_RESULT(scope.engine->newString(color.name(QColor::HexArgb)));
     }
-    RETURN_RESULT(r->d()->context()->m_fillStyle.value());
+    RETURN_RESULT(r->d()->context()->state.fillStyleValue.value());
 }
 
 static QCanvasBrush toBrush(const QV4::ScopedValue &value)
@@ -2021,21 +2028,25 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_fillStyle(const QV4::FunctionO
         QColor color = QV4::ExecutionEngine::toVariant(value, QMetaType::fromType<QColor>()).value<QColor>();
         if (color.isValid()) {
             r->d()->context()->state.fillColor = color;
+            r->d()->context()->state.fillStyle = QCanvasBrush();
             r->d()->context()->buffer()->setFillColor(color);
-            r->d()->context()->m_fillStyle.set(scope.engine, value);
+            r->d()->context()->state.fillStyleValue.set(scope.engine, value);
         } else {
             QCanvasBrush g = toBrush(value);
+            if (g.type() == QCanvasBrush::BrushType::Invalid)
+                RETURN_UNDEFINED();
             r->d()->context()->state.fillStyle = g;
-
+            r->d()->context()->state.fillColor = QColor();
             r->d()->context()->buffer()->setFillStyle(g);
-            r->d()->context()->m_fillStyle.set(scope.engine, value);
+            r->d()->context()->state.fillStyleValue.set(scope.engine, value);
         }
     } else if (value->isString()) {
         QColor color = QColor::fromString(value->toQString());
         if (color.isValid()) {
             r->d()->context()->state.fillColor = color;
+            r->d()->context()->state.fillStyle = QCanvasBrush();
             r->d()->context()->buffer()->setFillColor(color);
-            r->d()->context()->m_fillStyle.set(scope.engine, value);
+            r->d()->context()->state.fillStyleValue.set(scope.engine, value);
         }
     }
     RETURN_UNDEFINED();
@@ -2168,6 +2179,7 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_fillRule(const QV4::FunctionOb
      \sa createBoxShadow()
      \sa createPattern()
      \sa createGridPattern()
+     \sa createCustomBrush()
      \sa fillStyle
  */
 QV4::ReturnedValue QCanvasJSContext2D::method_get_strokeStyle(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
@@ -2183,7 +2195,7 @@ QV4::ReturnedValue QCanvasJSContext2D::method_get_strokeStyle(const QV4::Functio
             RETURN_RESULT(scope.engine->newString(color.name(QColor::HexRgb)));
         RETURN_RESULT(scope.engine->newString(color.name(QColor::HexArgb)));
     }
-    RETURN_RESULT(r->d()->context()->m_strokeStyle.value());
+    RETURN_RESULT(r->d()->context()->state.strokeStyleValue.value());
 }
 
 QV4::ReturnedValue QCanvasJSContext2D::method_set_strokeStyle(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
@@ -2198,20 +2210,25 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_strokeStyle(const QV4::Functio
         QColor color = QV4::ExecutionEngine::toVariant(value, QMetaType::fromType<QColor>()).value<QColor>();
         if (color.isValid()) {
             r->d()->context()->state.strokeColor = color;
+            r->d()->context()->state.strokeStyle = QCanvasBrush();
             r->d()->context()->buffer()->setStrokeColor(color);
-            r->d()->context()->m_strokeStyle.set(scope.engine, value);
+            r->d()->context()->state.strokeStyleValue.set(scope.engine, value);
         } else {
             QCanvasBrush g = toBrush(value);
+            if (g.type() == QCanvasBrush::BrushType::Invalid)
+                RETURN_UNDEFINED();
             r->d()->context()->state.strokeStyle = g;
+            r->d()->context()->state.strokeColor = QColor();
             r->d()->context()->buffer()->setStrokeStyle(g);
-            r->d()->context()->m_strokeStyle.set(scope.engine, value);
+            r->d()->context()->state.strokeStyleValue.set(scope.engine, value);
         }
     } else if (value->isString()) {
         QColor color = QColor::fromString(value->toQString());
         if (color.isValid()) {
             r->d()->context()->state.strokeColor = color;
+            r->d()->context()->state.strokeStyle = QCanvasBrush();
             r->d()->context()->buffer()->setStrokeColor(color);
-            r->d()->context()->m_strokeStyle.set(scope.engine, value);
+            r->d()->context()->state.strokeStyleValue.set(scope.engine, value);
         }
     }
     RETURN_UNDEFINED();
@@ -2805,7 +2822,7 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_drawBoxShadow(const QV4::
 }
 
 /*!
-    \qmlmethod imagepattern2d Canvas2DContext::createPattern(Image image, string repetition)
+    \qmlmethod imagepattern2d Canvas2DContext::createPattern(Image image, string repetition, object options = {})
     Returns an \l{imagepattern2d} object that uses the given image and repeats in the
     direction(s) given by the repetition argument.
 
@@ -2821,6 +2838,26 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_drawBoxShadow(const QV4::
     \value "no-repeat" neither
 
     If the repetition argument is empty or null, the value "repeat" is used.
+
+    Since Qt 6.13, the optional \a options object sets how the image is
+    filtered:
+
+    \value mipmaps    When \c true, mipmaps are generated for the image and
+                      used when it is drawn smaller than its size. The
+                      default is \c false.
+    \value smoothing  When \c false, the nearest pixel of the image is used
+                      instead of interpolating between the pixels. The
+                      default is \c true.
+
+    \code
+    // A logo drawn at a fraction of its size, without jagged edges
+    let logo = ctx.createPattern("logo.png", "no-repeat", { mipmaps: true });
+    // Pixel art scaled up with sharp pixels
+    let tiles = ctx.createPattern("tiles.png", "repeat", { smoothing: false });
+    \endcode
+
+    The options correspond to QCanvasPainter::ImageFlag::GenerateMipmaps and
+    QCanvasPainter::ImageFlag::Nearest.
 
     \table
     \row
@@ -2866,6 +2903,17 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createPattern(const QV4::
                 flags.setFlag(QCanvasPainter::ImageFlag::RepeatY, true);
             } // else "no-repeat"
 
+            if (argc >= 3 && argv[2].isObject()) {
+                const QVariantMap options = QV4::ExecutionEngine::toVariant(
+                        argv[2], QMetaType::fromType<QVariantMap>()).toMap();
+                if (options.value(QStringLiteral("mipmaps"), false).toBool())
+                    flags.setFlag(QCanvasPainter::ImageFlag::GenerateMipmaps, true);
+                // Only an explicit false, not undefined
+                const QVariant smoothing = options.value(QStringLiteral("smoothing"));
+                if (smoothing.isValid() && !smoothing.isNull() && !smoothing.toBool())
+                    flags.setFlag(QCanvasPainter::ImageFlag::Nearest, true);
+            }
+
             pattern.setImageSize(patternTexture.size()); // Default to image original size
             r->d()->context()->addImagePattern(pattern, filename, patternTexture, flags);
         }
@@ -2874,6 +2922,67 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createPattern(const QV4::
     }
 
     RETURN_UNDEFINED();
+}
+
+// ***** custom brushes *****
+
+/*!
+    \qmlmethod custombrush2d Canvas2DContext::createCustomBrush(string brushFile)
+    \since 6.13
+    \preliminary
+
+    Returns a \l{custombrush2d} object that fills and strokes with custom
+    shaders.
+
+    The \a brushFile is a brush file (\c{.qcb}) generated by
+    \l qt_add_canvas_brush. It is a string or the url of a resource, such as
+    \c{":/brushes/GlowBrush.qcb"}, or of a local file. Relative URLs are
+    resolved relative to the QML file.
+
+    The uniforms of a brush file get their default values.
+
+    When stroking, the brush shaders can use the position along and across
+    the stroke and its direction, such as \c qc_strokeDistance,
+    \c qc_strokeAcross, and \c qc_strokeTangent. They follow the direction in
+    which the path was drawn. See \l{Custom Brushes} for the shader inputs.
+
+    Each brush has its own animation, which starts paused at zero. To
+    continue an animation in the next paints, keep the brush, for example in
+    a property, see \l{custombrush2d}.
+
+    \table
+    \row
+    \li
+    \code
+    qt_add_canvas_brush(app WaveBrush
+        FRAGMENT wave.frag
+        PREFIX /brushes
+    )
+    \endcode
+    \code
+    const brush = ctx.createCustomBrush(":/brushes/WaveBrush.qcb");
+    brush.setUniformValue("baseColor", "#2f6bff");
+    ctx.fillStyle = brush;
+    ctx.fillRect(20, 20, 160, 160);
+    \endcode
+    \endtable
+
+    \sa fillStyle, strokeStyle, {Custom Brushes}
+*/
+QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createCustomBrush(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+{
+    QV4::Scope scope(b);
+    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
+    CHECK_CONTEXT(r)
+
+    // Strings and urls
+    const QString brushFile = argc > 0 && !argv[0].isNullOrUndefined()
+            ? argv[0].toQStringNoThrow() : QString();
+    if (brushFile.isEmpty())
+        THROW_DOM(DOMEXCEPTION_NOT_SUPPORTED_ERR, "createCustomBrush(): Incorrect arguments");
+
+    const QCanvasCustomBrush brush = r->d()->context()->createCustomBrush(brushFile);
+    RETURN_RESULT(scope.engine->fromVariant(QVariant::fromValue(brush)));
 }
 
 // ***** line styles *****
@@ -4914,6 +5023,7 @@ QCanvas2DContext::QCanvas2DContext(QObject *parent)
       , m_v4engine(nullptr)
       , m_grabbed(false)
 {
+    m_customBrushes.setMaxCost(32);
 }
 
 QCanvas2DContext::~QCanvas2DContext()
@@ -4953,6 +5063,60 @@ void QCanvas2DContext::flush()
 void QCanvas2DContext::addImagePattern(const QCanvasImagePattern &pattern, const QString &url, const QImage &image, QCanvasPainter::ImageFlags flags)
 {
     m_canvas->addImagePattern(pattern, url, image, flags);
+}
+
+// Returns the file path of a brush file given in QML
+static QString brushFilePath(const QCanvas2DItem *canvas, const QString &path)
+{
+    if (path.isEmpty() || path.startsWith(u':') || QDir::isAbsolutePath(path))
+        return path;
+    const QUrl url = canvas->resolvedUrl(QUrl(path));
+    const QString file = QQmlFile::urlToLocalFileOrQrc(url);
+    if (file.isEmpty())
+        qmlWarning(canvas) << "createCustomBrush(): Only local files and resources are supported:" << url;
+    return file;
+}
+
+// The modification times of a file and of its directory, and the size of the
+// file. They change when the file, or its shaders next to it, are written.
+static std::array<qint64, 3> fileStamp(const QString &file)
+{
+    const QFileInfo info(file);
+    const QFileInfo dir(info.absolutePath());
+    return { info.lastModified().toMSecsSinceEpoch(), info.size(),
+             dir.lastModified().toMSecsSinceEpoch() };
+}
+
+// The cached brushes are not changed, so each one created starts with the
+// default values, and its animation paused at zero
+QCanvasCustomBrush QCanvas2DContext::createCustomBrush(const QString &brushFile)
+{
+    QString file;
+    if (const QCanvasCustomBrush *cached = m_customBrushes.object(brushFile)) {
+        const auto failed = m_failedBrushStamps.constFind(brushFile);
+        if (failed == m_failedBrushStamps.cend())
+            return *cached;
+        // Loading files that failed is tried again when they change
+        file = brushFilePath(m_canvas, brushFile);
+        if (file.isEmpty() || *failed == fileStamp(file))
+            return *cached;
+    } else {
+        file = brushFilePath(m_canvas, brushFile);
+    }
+
+    QCanvasCustomBrush brush;
+    m_failedBrushStamps.remove(brushFile);
+    if (!file.isEmpty()) {
+        brush = QCanvasCustomBrush(file);
+        if (!brush.isValid()) {
+            qmlWarning(m_canvas) << "createCustomBrush(): Failed to create a brush from" << brushFile;
+            if (!file.startsWith(u':'))
+                m_failedBrushStamps.insert(brushFile, fileStamp(file));
+        }
+    }
+    // Also invalid ones, so that the warnings are not repeated in each paint
+    m_customBrushes.insert(brushFile, new QCanvasCustomBrush(brush));
+    return brush;
 }
 
 QCanvas2DContextEngineData::QCanvas2DContextEngineData(QV4::ExecutionEngine *v4)
@@ -5012,16 +5176,25 @@ void QCanvas2DContext::popState()
     if (newState.globalCompositeOperation != state.globalCompositeOperation)
         buffer()->setGlobalCompositeOperation(newState.globalCompositeOperation);
 
-    if (newState.fillStyle.type() != QCanvasBrush::BrushType::Invalid && newState.fillStyle != state.fillStyle)
+    // The images of patterns and custom brush textures are resolved in the
+    // renderer, so such brushes compare equal here also with other images
+    auto styleChanged = [](const QCanvasBrush &newStyle, const QCanvasBrush &oldStyle) {
+        if (newStyle.type() == QCanvasBrush::BrushType::Invalid)
+            return false;
+        return newStyle != oldStyle || newStyle.type() == QCanvasBrush::BrushType::Custom
+                || newStyle.type() == QCanvasBrush::BrushType::ImagePattern;
+    };
+    if (styleChanged(newState.fillStyle, state.fillStyle))
         buffer()->setFillStyle(newState.fillStyle);
 
-    if (newState.strokeStyle.type() != QCanvasBrush::BrushType::Invalid && newState.strokeStyle != state.strokeStyle)
+    if (styleChanged(newState.strokeStyle, state.strokeStyle))
         buffer()->setStrokeStyle(newState.strokeStyle);
 
-    if (newState.fillColor != state.fillColor)
+    // The color is invalid when a brush is in use
+    if (newState.fillColor.isValid() && newState.fillColor != state.fillColor)
         buffer()->setFillColor(newState.fillColor);
 
-    if (newState.strokeColor != state.strokeColor)
+    if (newState.strokeColor.isValid() && newState.strokeColor != state.strokeColor)
         buffer()->setStrokeColor(newState.strokeColor);
 
     if (newState.lineWidth != state.lineWidth)

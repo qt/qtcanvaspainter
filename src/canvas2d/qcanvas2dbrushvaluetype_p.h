@@ -13,6 +13,7 @@
 #include <QtCanvasPainter/qcanvasgridpattern.h>
 #include <QtCanvasPainter/qcanvasboxshadow.h>
 #include <QtCanvasPainter/qcanvasimagepattern.h>
+#include <QtCanvasPainter/qcanvascustombrush.h>
 #include <QtGui/qcolor.h>
 #include <QtQml/private/qqmlvaluetype_p.h>
 
@@ -274,6 +275,31 @@ inline void QCanvas2DImagePatternValueType::setImageSize(QSizeF size)
 {
     setImageSize(float(size.width()), float(size.height()));
 }
+
+// ***** Custom Brush *****
+
+class Q_CANVAS2D_EXPORT QCanvas2DCustomBrushValueType : private QCanvasCustomBrush
+{
+    Q_GADGET
+    QML_ADDED_IN_VERSION(6, 13)
+    QML_FOREIGN(QCanvasCustomBrush)
+    QML_VALUE_TYPE(custombrush2d)
+    QML_EXTENDED(QCanvas2DCustomBrushValueType)
+    QML_STRUCTURED_VALUE
+
+public:
+    Q_INVOKABLE QCanvas2DCustomBrushValueType() = default;
+    Q_INVOKABLE bool isValid() const;
+    Q_INVOKABLE QStringList uniformNames() const;
+    Q_INVOKABLE bool setUniformValue(const QString &name, const QVariant &value);
+    Q_INVOKABLE QVariant uniformValue(const QString &name) const;
+    Q_INVOKABLE QStringList textureNames() const;
+    Q_INVOKABLE bool setTexture(const QString &name, const QCanvasImagePattern &pattern);
+    Q_INVOKABLE bool isAnimationRunning() const;
+    Q_INVOKABLE void setAnimationRunning(bool running);
+    Q_INVOKABLE qreal animationTime() const;
+    Q_INVOKABLE void setAnimationTime(qreal seconds);
+};
 
 QT_END_NAMESPACE
 

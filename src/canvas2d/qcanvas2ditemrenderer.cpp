@@ -15,6 +15,8 @@
 #include <QtCanvasPainter/qcanvascustombrush.h>
 #include <QtCanvasPainter/private/qcanvasboxshadow_p.h>
 #include <QtCanvasPainter/private/qcanvasimagepattern_p.h>
+#include <QtCanvasPainter/private/qcanvascustombrush_p.h>
+#include <QtCanvasPainter/private/qcanvasimage_p.h>
 
 QT_BEGIN_NAMESPACE
 
@@ -70,7 +72,7 @@ void QCanvas2DItemRenderer::paint(QCanvasPainter *painter)
 
     // Add images as needed.
     for (const auto &iData : std::as_const(imageData))
-        qcImages[iData.url] = painter->addImage(iData.image, iData.flags);
+        qcImages[{ iData.url, iData.flags.toInt() }] = painter->addImage(iData.image, iData.flags);
 
     reset();
 
@@ -627,6 +629,34 @@ void QCanvas2DItemRenderer::setPaintStyle(const QCanvasBrush &brush, bool fill)
                 break;
             }
         }
+    } else if (brush.type() == QCanvasBrush::BrushType::Custom) {
+        // The textures from image patterns, by the shared placeholder images.
+        // The images still loading are transparent.
+        QCanvasCustomBrush b = QCanvasCustomBrushPrivate::getFromCanvasBrush(brush);
+        const auto textureNames = b.textureNames();
+        for (const QByteArray &name : textureNames) {
+            const QCanvasImage texture = b.texture(name);
+            if (!texture.isNull())
+                continue;
+            QCanvasImage image;
+            for (const auto &iData : std::as_const(imageData)) {
+                const QCanvasImage &patternImage = QCanvasImagePatternPrivate::get(&iData.pattern)->image;
+                if (QCanvasImagePrivate::get(&patternImage) == QCanvasImagePrivate::get(&texture)) {
+                    image = getCachedImage(iData.image, iData.url, iData.flags);
+                    break;
+                }
+            }
+            if (image.isNull()) {
+                QImage transparent(1, 1, QImage::Format_RGBA8888_Premultiplied);
+                transparent.fill(Qt::transparent);
+                image = getCachedImage(transparent, QStringLiteral("<transparent>"), {});
+            }
+            b.setTexture(name, image);
+        }
+        if (fill)
+            m_painter->setFillStyle(b);
+        else
+            m_painter->setStrokeStyle(b);
     } else {
         if (fill)
             m_painter->setFillStyle(brush);
@@ -637,10 +667,11 @@ void QCanvas2DItemRenderer::setPaintStyle(const QCanvasBrush &brush, bool fill)
 
 QCanvasImage QCanvas2DItemRenderer::getCachedImage(const QImage &image, const QString &url, QCanvasPainter::ImageFlags flags)
 {
-    if (!qcImages.contains(url))
-        qcImages[url] = m_painter->addImage(image, flags);
-
-    return qcImages.value(url);
+    const std::pair<QString, int> key(url, flags.toInt());
+    auto it = qcImages.find(key);
+    if (it == qcImages.end())
+        it = qcImages.insert(key, m_painter->addImage(image, flags));
+    return *it;
 }
 
 void QCanvas2DItemRenderer::drawImage(const QImage &image, const QString &url, const QRectF &sr, const QRectF &dr)

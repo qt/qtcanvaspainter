@@ -13,6 +13,12 @@ Item {
     // Cached paths for the path2D test
     property path2d heartPath
     property path2d personPath
+    // Custom brushes, kept so that their animations continue in the next
+    // paints
+    property custombrush2d rippleBrush
+    property custombrush2d dashBrush
+    property custombrush2d waveBrush
+    property custombrush2d textBrush
 
     function updateCurrentCanvas() {
         if (mainWindow.requestCanvas2D)
@@ -27,6 +33,9 @@ Item {
     }
 
     visible: mainWindow.testCase >= 0
+
+    // Paint again to pause or resume the animated brushes
+    onAnimateChanged: updateCurrentCanvas()
 
     FrameAnimation {
         id: fa
@@ -133,6 +142,8 @@ Item {
             path2DTest(ctx, complexity);
         else if (testCase === 207)
             lineDashTest(ctx);
+        else if (testCase === 208)
+            customBrushesTest(ctx);
 
         mainWindow.forceRepaint = false;
     }
@@ -1144,6 +1155,67 @@ Item {
         ctx.stroke();
 
         ctx.restore();
+    }
+
+    function customBrushesTest(ctx)
+    {
+        const w = canvas2D.width;
+        const h = canvas2D.height;
+        const margin = w * 0.04;
+        const size = (w - 4 * margin) / 3;
+        const posY = h * 0.15;
+        let posX = margin;
+
+        // Brushes from brush files, generated with qt_add_canvas_brush().
+        // Each brush has its own animation, so they are created once and
+        // kept. The brushes animate also without painting again.
+        if (!rootItem.rippleBrush.isValid()) {
+            rootItem.rippleBrush = ctx.createCustomBrush(":/brushes/RippleBrush.qcb");
+            rootItem.dashBrush = ctx.createCustomBrush(":/brushes/FlowDashBrush.qcb");
+            rootItem.waveBrush = ctx.createCustomBrush(":/brushes/WaveBrush.qcb");
+            // Another brush from the same brush file, with other colors
+            rootItem.textBrush = ctx.createCustomBrush(":/brushes/RippleBrush.qcb");
+            rootItem.textBrush.setUniformValue("innerColor", "#d9f720");
+            rootItem.textBrush.setUniformValue("outerColor", "#802010");
+            rootItem.textBrush.setUniformValue("rings", 0.5);
+        }
+        rootItem.rippleBrush.setAnimationRunning(rootItem.animate);
+        rootItem.dashBrush.setAnimationRunning(rootItem.animate);
+        rootItem.waveBrush.setAnimationRunning(rootItem.animate);
+        rootItem.textBrush.setAnimationRunning(rootItem.animate);
+
+        ctx.fillStyle = rootItem.rippleBrush;
+        ctx.beginPath();
+        ctx.roundRect(posX, posY, size, size, size * 0.2);
+        ctx.fill();
+
+        // Brush along a stroke, with dashes moving along it
+        posX += size + margin;
+        rootItem.dashBrush.setUniformValue("dashLength", size * 0.1);
+        ctx.strokeStyle = rootItem.dashBrush;
+        ctx.lineWidth = size * 0.06;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(posX, posY + size);
+        ctx.bezierCurveTo(posX, posY - size * 0.2, posX + size, posY + size * 1.2,
+                          posX + size, posY);
+        ctx.stroke();
+        ctx.lineCap = "butt";
+
+        // Brush with an image as its texture
+        posX += size + margin;
+        rootItem.waveBrush.setTexture("logo", ctx.createPattern("qtlogo.png", "repeat"));
+        ctx.fillStyle = rootItem.waveBrush;
+        ctx.beginPath();
+        ctx.circle(posX + size * 0.5, posY + size * 0.5, size * 0.5);
+        ctx.fill();
+
+        // Text with the other ripple brush
+        const fontSize = Math.round(size * 0.2);
+        ctx.font = "bold " + fontSize + "px sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillStyle = rootItem.textBrush;
+        ctx.fillText("Custom Brushes", w * 0.5, posY + size + margin + fontSize);
     }
 
     function path2DTest(ctx, complexity)

@@ -114,6 +114,7 @@ public:
     Q_INVOKABLE void markDirty();
 
     QQmlRefPointer<QCanvas2DPixmap> loadedPixmap(const QUrl& url, QSizeF sourceSize = QSizeF());
+    QUrl resolvedUrl(const QUrl &url) const;
 
     void setCcb(QCanvas2DCommandBuffer *ccb);
     QCanvas2DCommandBuffer *takeCcb();

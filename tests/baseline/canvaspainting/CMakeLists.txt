@@ -70,7 +70,7 @@ qt_add_canvas_brush(tst_baseline_canvaspainting glowbrush
     PREFIX "/"
 )
 
-# The brushes of testCustomBrushes
+# The brushes of testCustomBrushes, the same in data/canvas2d/custombrushes.qml
 qt_add_canvas_brush(tst_baseline_canvaspainting stripebrush
     FRAGMENT "shaders/stripebrush.frag"
     PREFIX "/brushes"

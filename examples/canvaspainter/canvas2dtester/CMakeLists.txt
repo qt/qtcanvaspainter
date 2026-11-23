@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 
 project(canvas2dtester VERSION 0.1 LANGUAGES CXX)
 
-find_package(Qt6 REQUIRED COMPONENTS Quick CanvasPainter)
+find_package(Qt6 REQUIRED COMPONENTS Quick ShaderTools CanvasPainter)
 
 qt_standard_project_setup(REQUIRES 6.12)
 
@@ -29,6 +29,20 @@ qt_add_qml_module(canvas2dtesterexample
 target_link_libraries(canvas2dtesterexample PRIVATE
     Qt6::Quick
     Qt6::CanvasPainter
+)
+
+# Custom brushes, used with createCustomBrush(":/brushes/RippleBrush.qcb")
+qt_add_canvas_brush(canvas2dtesterexample RippleBrush
+    FRAGMENT brushes/ripple.frag
+    PREFIX /brushes
+)
+qt_add_canvas_brush(canvas2dtesterexample FlowDashBrush
+    FRAGMENT brushes/flowdash.frag
+    PREFIX /brushes
+)
+qt_add_canvas_brush(canvas2dtesterexample WaveBrush
+    FRAGMENT brushes/wave.frag
+    PREFIX /brushes
 )
 
 install(TARGETS canvas2dtesterexample
