@@ -1,0 +1,98 @@
+// Copyright (C) 2026 The Qt Company Ltd.
+// SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GFDL-1.3-no-invariants-only
+
+/*!
+    \example orbit
+    \ingroup canvaspainter-examples
+    \title Qt Canvas Painter - Orbit Example
+    \examplecategory {Graphics}
+    \brief Demonstrates custom brushes in a Qt Quick dashboard.
+
+    \image orbit-example.webp
+           {Dashboard of panels with line charts, an analog clock, activity
+           rings, liquid filled bars, and a node graph over a galaxy}
+
+    Orbit is the dashboard of a space station. Its panels show animated
+    charts over a galaxy. The whole view is a single QCanvasPainterItem, and
+    the settings on the left are Qt Quick Controls.
+
+    The example concentrates on the custom brushes of \l{Qt Canvas Painter}:
+    the galaxy and the dynamic panels are painted with QCanvasCustomBrush
+    shaders, some of which also move the vertices of the shapes.
+
+    \section1 Painting in Qt Quick
+
+    \c OrbitItem derives from QCanvasPainterItem. It keeps the state of the
+    scene and handles the input on the GUI thread. Its renderer,
+    \c OrbitRenderer, paints on the render thread from a copy of the state,
+    taken in \l{QCanvasPainterItemRenderer::}{synchronizeData()}:
+
+    \snippet orbit/orbitrenderer.cpp sync
+
+    \section1 Custom Brushes
+
+    \l qt_add_canvas_brush compiles a brush shader. With \c GENERATE_CLASS,
+    it also generates a C++ class with a setter for each uniform of the
+    shader:
+
+    \snippet orbit/CMakeLists.txt brushes
+
+    A brush is used like any other fill or stroke style. The galaxy is a
+    single rectangle filled with \c NebulaBrush, after setting its uniforms
+    such as the colors and the mouse position:
+
+    \snippet orbit/orbitrenderer.cpp nebula
+
+    Brushes can also follow the strokes. The shader gets the distance along
+    the stroked subpath and the position across it. The nodes of the network
+    are closed circles, stroked from their center out past the edge of the
+    node. This way all the nodes of one color are a single stroke:
+
+    \snippet orbit/orbitrenderer.cpp orbs
+
+    In the shader, the position across the stroke gives the distance from the
+    center of the node, and the distance along the circle gives the angle:
+
+    \snippet orbit/brushes/nodeorb.frag polar
+
+    \section1 Moving Vertices in a Brush
+
+    \image orbit-brushes.webp
+           {Crew panel with a glowing network on the clock face and activity
+           rings with glowing bars}
+
+    A brush can also have a vertex shader:
+
+    \snippet orbit/CMakeLists.txt vertex brush
+
+    The activity rings are drawn as straight, horizontal strokes. The vertex
+    shader bends each stroke into an arc by moving \c qc_position:
+
+    \snippet orbit/brushes/circlebar.vert vertex
+
+    The renderer strokes a straight line through the center of the ring, in
+    segments of a few pixels so that the bent stroke is round:
+
+    \snippet orbit/orbitrenderer.cpp ring
+
+    The fragment shader still gets the positions along and across the
+    straight stroke, so it draws the bars as if they were in a row.
+
+    \section1 A Warning Dialog
+
+    The button in the side panel opens a warning dialog in the middle of the
+    view. The frame of the dialog is a dashed stroke whose dash offset moves
+    with the time:
+
+    \snippet orbit/orbitrenderer.cpp dashes
+
+    \section1 Effects Off
+
+    \image orbit-plain.webp
+           {The same dashboard with plain charts and a still background
+           image}
+
+    The switches on the left turn the effects off one by one. Without them,
+    the background is an image, and the charts use colors and gradients.
+    This keeps the view light to render on low-end devices.
+*/
