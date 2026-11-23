@@ -3,21 +3,21 @@
 
 #version 440
 
-QC_INCLUDE "common.glsl"
+QC_INTERNAL_INCLUDE "common.glsl"
 
 layout(binding = 2) uniform sampler2D tex;
 layout(binding = 3) uniform sampler2D fontTex;
-layout(location = 0) in vec2 texCoord;
-layout(location = 1) in vec2 fragCoord;
+layout(location = 0) in vec2 qc_texCoord;
+layout(location = 1) in vec2 qc_fragCoord;
 layout(location = 0) out vec4 fragColor;
 
 float sdfFontAlpha()
 {
         vec2 texSize = vec2(textureSize(fontTex, 0));
 #ifdef TEXT_A
-        float distance = texture(fontTex, texCoord / texSize).a;
+        float distance = texture(fontTex, qc_texCoord / texSize).a;
 #else
-        float distance = texture(fontTex, texCoord / texSize).r;
+        float distance = texture(fontTex, qc_texCoord / texSize).r;
 #endif
         // Smooth interpolation to get anti-aliased edges
         return smoothstep(fontAlphaMin, fontAlphaMax, distance);
@@ -69,14 +69,14 @@ float extendedRadialGradient(vec2 pt) {
 
 #ifdef SCISSORING
 float clipMask() {
-    vec2 sc = abs(scissorMat * vec3(fragCoord, 1.0)).xy - scissorExt;
+    vec2 sc = abs(scissorMat * vec3(qc_fragCoord, 1.0)).xy - scissorExt;
     sc = vec2(0.5) - sc * scissorScale;
     return clamp(sc.x, 0.0, 1.0) * clamp(sc.y, 0.0, 1.0);
 }
 #endif
 #ifdef EDGE_AA
 float antialiasingAlpha() {
-    float a = min(1.0, (1.0 - abs(texCoord.x * 2.0 - 1.0)) * alphaMult) * min(1.0, texCoord.y);
+    float a = min(1.0, (1.0 - abs(qc_texCoord.x * 2.0 - 1.0)) * alphaMult) * min(1.0, qc_texCoord.y);
     return smoothstep(0.0, 1.0, a);
 }
 #endif
@@ -115,10 +115,10 @@ void main()
         color = vec4(1.0);
     } else if (type == 15) { // Color glyph (emoji): sample the RGBA atlas directly
         vec2 texSize = vec2(textureSize(fontTex, 0));
-        color = texture(fontTex, texCoord / texSize);
+        color = texture(fontTex, qc_texCoord / texSize);
         color *= globalAlpha * aaAlpha * clip;
     } else {
-        vec2 pt = (paintMat * vec3(fragCoord, 1.0)).xy;
+        vec2 pt = (paintMat * vec3(qc_fragCoord, 1.0)).xy;
         if (type == 1 || type == 2) { // Linear Gradient
             float d = clamp(pt.y / feather, 0.0, 1.0);
             if (type == 2)

@@ -28,9 +28,14 @@
 #include "qcanvasrhipaintdriver.h"
 #include "qcanvasimagepattern.h"
 #include "qcanvaspath.h"
+#include "qcanvascustombrush.h"
+#include <QtCanvasPainter/private/qcanvaspainterfactory_p.h>
 #include <QtCanvasPainter/private/qcanvaspainter_p.h>
 #include <QtCanvasPainter/private/qcpainterengine_p.h>
 #include <QtCanvasPainter/private/qcpainterrhirenderer_p.h>
+#include <QtCanvasPainter/private/qcanvascustombrush_p.h>
+#include <QtCanvasPainter/private/qcanvasshaderprogram_p.h>
+#include <QtCore/qfile.h>
 
 #if QT_CONFIG(opengl)
 #include <QOffscreenSurface>
@@ -40,6 +45,13 @@
 #endif
 
 using namespace Qt::StringLiterals;
+
+// Loads a baked shader, to construct a brush from QShaders
+static QShader qsb(const QString &fileName)
+{
+    QFile f(fileName);
+    return f.open(QIODevice::ReadOnly) ? QShader::fromSerialized(f.readAll()) : QShader();
+}
 
 #if QT_CONFIG(vulkan)
 #include <QVulkanInstance>
@@ -91,6 +103,16 @@ private slots:
     void canvasRenderGlyphEviction();
     void canvasRenderEmojiGlyphEviction_data();
     void canvasRenderEmojiGlyphEviction();
+    void customBrushRender_data();
+    void customBrushRender();
+    void canvasBrushRender_data();
+    void canvasBrushRender();
+    void movedFillStencil_data();
+    void movedFillStencil();
+    void movedShapeClip_data();
+    void movedShapeClip();
+    void clearRectWithCustomBrush_data();
+    void clearRectWithCustomBrush();
     void multiPathRender_data();
     void multiPathRender();
     void cachedPathVariantsUpdate_data();
@@ -122,6 +144,14 @@ private slots:
     void shapeDirection();
     void textLineBreaks_data();
     void textLineBreaks();
+    void customBrushTextureFiltering_data();
+    void customBrushTextureFiltering();
+    void customBrushLocalSpace_data();
+    void customBrushLocalSpace();
+    void customBrushCanvasSpace_data();
+    void customBrushCanvasSpace();
+    void customBrushMaxTextures_data();
+    void customBrushMaxTextures();
 
 private:
     void setWindowType(QWindow *window, QRhi::Implementation impl);
@@ -1951,6 +1981,187 @@ void tst_CanvasRhiRendering::canvasRenderEmojiGlyphEviction()
     }
 }
 
+void tst_CanvasRhiRendering::customBrushRender_data()
+{
+    rhiTestData();
+}
+
+void tst_CanvasRhiRendering::customBrushRender()
+{
+    QFETCH(QRhi::Implementation, impl);
+    QFETCH(QRhiInitParams *, initParams);
+
+    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
+    if (!rhi)
+        QSKIP("Failed to create QRhi, skip");
+
+    RenderTargetPtr rt = createRenderTarget(rhi.get());
+    QVERIFY(rt);
+
+    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
+    QCanvasPainter *painter = factory->create(rhi.get());
+    QVERIFY(painter);
+    QCanvasRhiPaintDriver *pd = factory->paintDriver();
+
+    QImage greenImage(8, 8, QImage::Format_RGBA8888_Premultiplied);
+    greenImage.fill(Qt::green);
+    const QCanvasImage green = painter->addImage(greenImage);
+
+    QCanvasCustomBrush brush(qsb(u":/rendertestbrush.frag.qsb"_s));
+    QVERIFY(brush.isValid());
+    QVERIFY(brush.setUniformValue("leftColor", QColor(Qt::red)));
+    QVERIFY(brush.setTexture("rightTexture", green));
+
+    QCanvasCustomBrush movingBrush(qsb(u":/rendertestbrush.frag.qsb"_s),
+                                   qsb(u":/rendertestbrush.vert.qsb"_s));
+    QVERIFY(movingBrush.isValid());
+    QVERIFY(movingBrush.setUniformValue("leftColor", QColor(Qt::red)));
+    QVERIFY(movingBrush.setUniformValue("offset", QPointF(0, 300)));
+    QVERIFY(movingBrush.setTexture("rightTexture", green));
+
+    // Non-convex path with a hole, drawn through a path group
+    QCanvasPath pathWithHole;
+    pathWithHole.rect(400, 100, 200, 200);
+    pathWithHole.setPathWinding(QCanvasPainter::PathWinding::ClockWise);
+    pathWithHole.circle(500, 200, 20);
+
+    QRhiCommandBuffer *cb;
+    rhi->beginOffscreenFrame(&cb);
+    pd->resetForNewFrame();
+    pd->beginPaint(cb, rt->rt);
+
+    // Convex fill
+    painter->setFillStyle(brush);
+    painter->fillRect(100, 100, 200, 200);
+    // Cached non-convex fill
+    painter->fill(pathWithHole, 1);
+    // Custom vertex shader
+    painter->setFillStyle(movingBrush);
+    painter->fillRect(700, 100, 200, 200);
+    // Stroke, the bounds include half of the line width
+    painter->setStrokeStyle(brush);
+    painter->setLineWidth(20);
+    painter->beginPath();
+    painter->moveTo(100, 650);
+    painter->lineTo(500, 650);
+    painter->stroke();
+
+    pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
+    cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
+    pd->renderPaint();
+    cb->endPass();
+    rhi->endOffscreenFrame();
+
+    if (impl == QRhi::Null)
+        return;
+
+    const QImage image = imageFromReadback(rhi.get(), rt->tex);
+    QVERIFY(testColor(image, 50, 50, Qt::black));
+    // Uniform block, texture, and bounds of a convex fill
+    QVERIFY(testColor(image, 150, 200, Qt::red));
+    QVERIFY(testColor(image, 250, 200, Qt::green));
+    // Cached fill using the stencil
+    QVERIFY(testColor(image, 450, 200, Qt::red));
+    QVERIFY(testColor(image, 550, 200, Qt::green));
+    QVERIFY(testColor(image, 500, 200, Qt::black));
+    // Moved by the vertex shader
+    QVERIFY(testColor(image, 750, 200, Qt::black));
+    QVERIFY(testColor(image, 750, 500, Qt::red));
+    QVERIFY(testColor(image, 850, 500, Qt::green));
+    // Stroke
+    QVERIFY(testColor(image, 150, 650, Qt::red));
+    QVERIFY(testColor(image, 450, 650, Qt::green));
+}
+
+void tst_CanvasRhiRendering::canvasBrushRender_data()
+{
+    rhiTestData();
+}
+
+// Brush made with qt_add_canvas_brush(): loose uniforms, default values, and
+// the inputs of main().
+void tst_CanvasRhiRendering::canvasBrushRender()
+{
+    QFETCH(QRhi::Implementation, impl);
+    QFETCH(QRhiInitParams *, initParams);
+
+    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
+    if (!rhi)
+        QSKIP("Failed to create QRhi, skip");
+
+    RenderTargetPtr rt = createRenderTarget(rhi.get());
+    QVERIFY(rt);
+
+    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
+    QCanvasPainter *painter = factory->create(rhi.get());
+    QVERIFY(painter);
+    QCanvasRhiPaintDriver *pd = factory->paintDriver();
+
+    QImage greenImage(8, 8, QImage::Format_RGBA8888_Premultiplied);
+    greenImage.fill(Qt::green);
+    const QCanvasImage green = painter->addImage(greenImage);
+
+    // leftColor is red by default
+    QCanvasCustomBrush brush(QStringLiteral(":/brushes/FunctionBrush.qcb"));
+    QVERIFY(brush.isValid());
+    QVERIFY(!brush.isAnimationRunning());
+    QVERIFY(brush.setTexture("rightTexture", green));
+
+    QCanvasCustomBrush movedBrush = brush;
+    QVERIFY(movedBrush.setUniformValue("offset", QPointF(0, 300)));
+    QVERIFY(movedBrush.setUniformValue("leftColor", QColor(Qt::blue)));
+    // Mirrored horizontally, which flips the winding of the triangles
+    QCanvasCustomBrush mirroredBrush = brush;
+    QVERIFY(mirroredBrush.setUniformValue("scale", QPointF(-1, 1)));
+    QVERIFY(mirroredBrush.setUniformValue("offset", QPointF(1100, 0)));
+
+    // Items and widgets keep rendering while running animations are drawn
+    auto &renderer = QCanvasPainterFactoryPrivate::get(factory.get())->renderer;
+    renderer.resetDrawnRunningAnimation();
+
+    QRhiCommandBuffer *cb;
+    rhi->beginOffscreenFrame(&cb);
+    pd->resetForNewFrame();
+    pd->beginPaint(cb, rt->rt);
+    painter->setFillStyle(brush);
+    painter->fillRect(100, 100, 200, 200);
+    QVERIFY(!renderer.hasDrawnRunningAnimation());
+    movedBrush.setAnimationRunning(true);
+    painter->setFillStyle(movedBrush);
+    painter->fillRect(400, 100, 200, 200);
+    QVERIFY(renderer.hasDrawnRunningAnimation());
+    painter->setFillStyle(mirroredBrush);
+    painter->fillRect(100, 400, 200, 200);
+    // A stroke too, it is drawn without the stencil
+    painter->setStrokeStyle(mirroredBrush);
+    painter->setLineWidth(20);
+    painter->beginPath();
+    painter->moveTo(100, 700);
+    painter->lineTo(300, 700);
+    painter->stroke();
+    pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
+    cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
+    pd->renderPaint();
+    cb->endPass();
+    rhi->endOffscreenFrame();
+
+    if (impl == QRhi::Null)
+        return;
+
+    const QImage image = imageFromReadback(rhi.get(), rt->tex);
+    QVERIFY(testColor(image, 150, 200, Qt::red));
+    QVERIFY(testColor(image, 250, 200, Qt::green));
+    // Moved by the vertex shader
+    QVERIFY(testColor(image, 450, 200, Qt::black));
+    QVERIFY(testColor(image, 450, 500, Qt::blue));
+    QVERIFY(testColor(image, 550, 500, Qt::green));
+    // Mirrored by the vertex shader, the left half of the shape is on the right
+    QVERIFY(testColor(image, 950, 500, Qt::red));
+    QVERIFY(testColor(image, 850, 500, Qt::green));
+    QVERIFY(testColor(image, 950, 700, Qt::red));
+    QVERIFY(testColor(image, 850, 700, Qt::green));
+}
+
 void tst_CanvasRhiRendering::multiPathRender_data()
 {
     rhiTestData();
@@ -2237,6 +2448,496 @@ void tst_CanvasRhiRendering::cachedPathVariantsUpdate()
             QVERIFY2(isOn(image, x + 375, 320), qPrintable(QString::number(x)));
             QVERIFY2(!isOn(image, x + 375, 380), qPrintable(QString::number(x)));
         }
+    }
+}
+
+void tst_CanvasRhiRendering::movedFillStencil_data()
+{
+    rhiTestData();
+}
+
+// A custom vertex shader moving a part of a concave fill outside its bounds
+// does not leave stencil bits behind for the next even-odd fill
+void tst_CanvasRhiRendering::movedFillStencil()
+{
+    QFETCH(QRhi::Implementation, impl);
+    QFETCH(QRhiInitParams *, initParams);
+
+    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
+    if (!rhi)
+        QSKIP("Failed to create QRhi, skip");
+
+    RenderTargetPtr rt = createRenderTarget(rhi.get());
+    QVERIFY(rt);
+
+    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
+    QCanvasPainter *painter = factory->create(rhi.get());
+    QVERIFY(painter);
+    QCanvasRhiPaintDriver *pd = factory->paintDriver();
+
+    // Moves the notch vertex at y 150 down to y 550, below the bounds
+    QCanvasCustomBrush brush(QStringLiteral(":/brushes/MoveBrush.qcb"));
+    QVERIFY(brush.isValid());
+    QVERIFY(brush.setUniformValue("offset", QPointF(0, 400)));
+    QVERIFY(brush.setUniformValue("bandY", QPointF(140, 160)));
+
+    QCanvasPath notched;
+    notched.moveTo(100, 100);
+    notched.lineTo(300, 100);
+    notched.lineTo(300, 300);
+    notched.lineTo(200, 150);
+    notched.lineTo(100, 300);
+    notched.closePath();
+
+    // A frame with a hole over the moved part
+    QCanvasPath frame;
+    frame.rect(150, 400, 250, 200);
+    frame.rect(190, 430, 40, 40);
+
+    QRhiCommandBuffer *cb;
+    rhi->beginOffscreenFrame(&cb);
+    pd->resetForNewFrame();
+    pd->beginPaint(cb, rt->rt);
+    painter->setFillStyle(brush);
+    painter->fill(notched);
+    painter->setFillStyle(Qt::red);
+    painter->fill(frame, QCanvasPainter::FillRule::EvenOdd);
+    pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
+    cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
+    pd->renderPaint();
+    cb->endPass();
+    rhi->endOffscreenFrame();
+
+    if (impl == QRhi::Null)
+        return;
+
+    const QImage image = imageFromReadback(rhi.get(), rt->tex);
+    QVERIFY(testColor(image, 200, 120, Qt::green));
+    // The moved part, seen through the hole
+    QVERIFY(testColor(image, 210, 450, Qt::green));
+    QVERIFY(testColor(image, 170, 550, Qt::red));
+    QVERIFY(testColor(image, 350, 500, Qt::red));
+}
+
+void tst_CanvasRhiRendering::movedShapeClip_data()
+{
+    rhiTestData();
+}
+
+// The clipping applies to the shape moved by a custom vertex shader
+void tst_CanvasRhiRendering::movedShapeClip()
+{
+    QFETCH(QRhi::Implementation, impl);
+    QFETCH(QRhiInitParams *, initParams);
+
+    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
+    if (!rhi)
+        QSKIP("Failed to create QRhi, skip");
+
+    RenderTargetPtr rt = createRenderTarget(rhi.get());
+    QVERIFY(rt);
+
+    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
+    QCanvasPainter *painter = factory->create(rhi.get());
+    QVERIFY(painter);
+    QCanvasRhiPaintDriver *pd = factory->paintDriver();
+
+    QCanvasCustomBrush brush(QStringLiteral(":/brushes/MoveBrush.qcb"));
+    QVERIFY(brush.isValid());
+    QVERIFY(brush.setUniformValue("offset", QPointF(500, -300)));
+
+    QRhiCommandBuffer *cb;
+    rhi->beginOffscreenFrame(&cb);
+    pd->resetForNewFrame();
+    pd->beginPaint(cb, rt->rt);
+    painter->translate(650, 250);
+    painter->rotate(0.3);
+    painter->setClipRect(-60, -60, 120, 120);
+    painter->resetTransform();
+    painter->setFillStyle(brush);
+    // Outside the clip, moved to 550, 150 - 750, 350
+    painter->fillRect(50, 450, 200, 200);
+    pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
+    cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
+    pd->renderPaint();
+    cb->endPass();
+    rhi->endOffscreenFrame();
+
+    if (impl == QRhi::Null)
+        return;
+
+    const QImage image = imageFromReadback(rhi.get(), rt->tex);
+    QVERIFY(testColor(image, 650, 250, Qt::green));
+    QVERIFY(testColor(image, 560, 160, Qt::black));
+    QVERIFY(testColor(image, 150, 550, Qt::black));
+}
+
+void tst_CanvasRhiRendering::clearRectWithCustomBrush_data()
+{
+    rhiTestData();
+}
+
+// clearRect clears also when the fill style is a custom brush
+void tst_CanvasRhiRendering::clearRectWithCustomBrush()
+{
+    QFETCH(QRhi::Implementation, impl);
+    QFETCH(QRhiInitParams *, initParams);
+
+    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
+    if (!rhi)
+        QSKIP("Failed to create QRhi, skip");
+
+    RenderTargetPtr rt = createRenderTarget(rhi.get());
+    QVERIFY(rt);
+
+    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
+    QCanvasPainter *painter = factory->create(rhi.get());
+    QVERIFY(painter);
+    QCanvasRhiPaintDriver *pd = factory->paintDriver();
+
+    QCanvasCustomBrush brush(QStringLiteral(":/brushes/MoveBrush.qcb"));
+    QVERIFY(brush.isValid());
+
+    QRhiCommandBuffer *cb;
+    rhi->beginOffscreenFrame(&cb);
+    pd->resetForNewFrame();
+    pd->beginPaint(cb, rt->rt);
+    painter->setFillStyle(Qt::blue);
+    painter->fillRect(0, 0, 1000, 400);
+    painter->setFillStyle(QCanvasCustomBrush());
+    painter->clearRect(100, 100, 100, 100);
+    painter->setFillStyle(brush);
+    painter->clearRect(500, 100, 100, 100);
+    pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
+    cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
+    pd->renderPaint();
+    cb->endPass();
+    rhi->endOffscreenFrame();
+
+    if (impl == QRhi::Null)
+        return;
+
+    const QImage image = imageFromReadback(rhi.get(), rt->tex);
+    QVERIFY(testColor(image, 150, 150, Qt::transparent));
+    QVERIFY(testColor(image, 550, 150, Qt::transparent));
+    QVERIFY(testColor(image, 350, 150, Qt::blue));
+}
+
+void tst_CanvasRhiRendering::customBrushTextureFiltering_data()
+{
+    rhiTestData();
+}
+
+// Brush textures are filtered by the image flags, like image patterns
+void tst_CanvasRhiRendering::customBrushTextureFiltering()
+{
+    QFETCH(QRhi::Implementation, impl);
+    QFETCH(QRhiInitParams *, initParams);
+
+    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
+    if (!rhi)
+        QSKIP("Failed to create QRhi, skip");
+
+    RenderTargetPtr rt = createRenderTarget(rhi.get());
+    QVERIFY(rt);
+
+    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
+    QCanvasPainter *painter = factory->create(rhi.get());
+    QVERIFY(painter);
+    QCanvasRhiPaintDriver *pd = factory->paintDriver();
+
+    // A checker of single pixels, drawn 8 times smaller
+    QImage checker(256, 256, QImage::Format_RGBA8888_Premultiplied);
+    for (int y = 0; y < checker.height(); ++y) {
+        for (int x = 0; x < checker.width(); ++x)
+            checker.setPixel(x, y, (x + y) % 2 ? 0xffffffff : 0xff000000);
+    }
+    constexpr auto mipmaps = QCanvasPainter::ImageFlag::GenerateMipmaps;
+    const QCanvasImage sharp = painter->addImage(checker);
+    const QCanvasImage smooth = painter->addImage(checker, mipmaps);
+    // Different flags give different textures, the same flags the same one
+    QCOMPARE_NE(sharp.id(), smooth.id());
+    QCOMPARE(painter->addImage(checker, mipmaps).id(), smooth.id());
+
+    QCanvasCustomBrush sharpBrush(QStringLiteral(":/brushes/CenterBrush.qcb"));
+    QVERIFY(sharpBrush.isValid());
+    QVERIFY(sharpBrush.setTexture("source", sharp));
+    QCanvasCustomBrush smoothBrush = sharpBrush;
+    QVERIFY(smoothBrush.setTexture("source", smooth));
+
+    QRhiCommandBuffer *cb;
+    rhi->beginOffscreenFrame(&cb);
+    pd->resetForNewFrame();
+    pd->beginPaint(cb, rt->rt);
+    painter->setFillStyle(sharpBrush);
+    painter->fillRect(100, 100, 32, 32);
+    painter->setFillStyle(smoothBrush);
+    painter->fillRect(200, 100, 32, 32);
+    pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
+    cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
+    pd->renderPaint();
+    cb->endPass();
+    rhi->endOffscreenFrame();
+
+    if (impl == QRhi::Null)
+        return;
+
+    const QImage image = imageFromReadback(rhi.get(), rt->tex);
+    // The largest difference from the average gray inside the rectangle
+    auto maxDeviation = [&image](int left, int top) {
+        int result = 0;
+        for (int y = top + 2; y < top + 30; ++y) {
+            for (int x = left + 2; x < left + 30; ++x)
+                result = qMax(result, qAbs(qGreen(image.pixel(x, y)) - 128));
+        }
+        return result;
+    };
+    // Without mipmaps, the minified checker aliases to the sampled texels
+    const int sharpDeviation = maxDeviation(100, 100);
+    QVERIFY2(sharpDeviation > 100, qPrintable(QString::number(sharpDeviation)));
+    // With mipmaps, it is smooth gray
+    const int smoothDeviation = maxDeviation(200, 100);
+    QVERIFY2(smoothDeviation <= 8, qPrintable(QString::number(smoothDeviation)));
+}
+
+void tst_CanvasRhiRendering::customBrushLocalSpace_data()
+{
+    rhiTestData();
+}
+
+// The positions and bounds of custom brushes are in the user space, the same
+// with and without path groups
+void tst_CanvasRhiRendering::customBrushLocalSpace()
+{
+    QFETCH(QRhi::Implementation, impl);
+    QFETCH(QRhiInitParams *, initParams);
+
+    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
+    if (!rhi)
+        QSKIP("Failed to create QRhi, skip");
+
+    RenderTargetPtr rt = createRenderTarget(rhi.get());
+    QVERIFY(rt);
+
+    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
+    QCanvasPainter *painter = factory->create(rhi.get());
+    QVERIFY(painter);
+    QCanvasRhiPaintDriver *pd = factory->paintDriver();
+
+    QCanvasCustomBrush brush(QStringLiteral(":/brushes/LocalSpaceBrush.qcb"));
+    QVERIFY(brush.isValid());
+
+    QCanvasPath rect;
+    rect.rect(0, 0, 200, 100);
+
+    // Rotated by 90 degrees and scaled by 0.5: the local x axis goes down.
+    // Left without a path group, right with one.
+    QRhiCommandBuffer *cb;
+    rhi->beginOffscreenFrame(&cb);
+    pd->resetForNewFrame();
+    pd->beginPaint(cb, rt->rt);
+    painter->setFillStyle(brush);
+    for (int i = 0; i < 2; ++i) {
+        painter->save();
+        painter->translate(100 + i * 200, 20);
+        painter->rotate(M_PI / 2);
+        painter->scale(0.5);
+        painter->fill(rect, i == 0 ? -1 : 1);
+        painter->restore();
+    }
+    // A concave fill, translated, after a larger path: the bounds come from
+    // the points of the fill alone
+    painter->setFillStyle(Qt::white);
+    painter->beginPath();
+    painter->circle(400, 450, 140);
+    painter->fill();
+    painter->setFillStyle(brush);
+    painter->save();
+    painter->translate(600, 20);
+    painter->beginPath();
+    painter->moveTo(0, 0);
+    painter->lineTo(100, 0);
+    painter->lineTo(100, 50);
+    painter->lineTo(50, 50);
+    painter->lineTo(50, 100);
+    painter->lineTo(0, 100);
+    painter->closePath();
+    painter->fill();
+    painter->restore();
+    pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
+    cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
+    pd->renderPaint();
+    cb->endPass();
+    rhi->endOffscreenFrame();
+
+    if (impl == QRhi::Null)
+        return;
+
+    const QImage image = imageFromReadback(rhi.get(), rt->tex);
+    auto near = [&image](int px, int py, float r, float g, float b) {
+        const QColor c = image.pixelColor(px, py);
+        const bool ok = qAbs(c.red() - r * 255) <= 4 && qAbs(c.green() - g * 255) <= 4
+                && qAbs(c.blue() - b * 255) <= 4;
+        if (!ok)
+            qWarning() << px << py << c << "expected" << r * 255 << g * 255 << b * 255;
+        return ok;
+    };
+    for (int i = 0; i < 2; ++i) {
+        const int x = 100 + i * 200;
+        // The rect covers x - 50 .. x and y 20 .. 120 on the canvas. The
+        // local x grows downwards and the local y to the left.
+        for (const QPoint p : { QPoint(x - 2, 22), QPoint(x - 2, 117), QPoint(x - 48, 70),
+                                QPoint(x - 25, 40) }) {
+            const float lx = (p.y() + 0.5f - 20) * 2;
+            const float ly = (x - p.x() - 0.5f) * 2;
+            QVERIFY(near(p.x(), p.y(), lx / 200, ly / 100, lx / 200));
+        }
+    }
+    // The concave fill covers 100 x 100 from (600, 20)
+    for (const QPoint p : { QPoint(602, 22), QPoint(697, 22), QPoint(647, 97) }) {
+        const float lx = p.x() + 0.5f - 600;
+        const float ly = p.y() + 0.5f - 20;
+        QVERIFY(near(p.x(), p.y(), lx / 100, ly / 100, lx / 200));
+    }
+}
+
+void tst_CanvasRhiRendering::customBrushCanvasSpace_data()
+{
+    rhiTestData();
+}
+
+// The canvas position and size of custom brushes are in logical coordinates,
+// regardless of the transform, the path groups, and the device pixel ratio
+void tst_CanvasRhiRendering::customBrushCanvasSpace()
+{
+    QFETCH(QRhi::Implementation, impl);
+    QFETCH(QRhiInitParams *, initParams);
+
+    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
+    if (!rhi)
+        QSKIP("Failed to create QRhi, skip");
+
+    RenderTargetPtr rt = createRenderTarget(rhi.get());
+    QVERIFY(rt);
+
+    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
+    QCanvasPainter *painter = factory->create(rhi.get());
+    QVERIFY(painter);
+    QCanvasRhiPaintDriver *pd = factory->paintDriver();
+
+    QCanvasCustomBrush brush(QStringLiteral(":/brushes/CanvasSpaceBrush.qcb"));
+    QVERIFY(brush.isValid());
+
+    // Covers the logical canvas, half of it, when rotated by 90 degrees and
+    // scaled by 2
+    const QSize logicalSize(RT_WIDTH / 2, RT_HEIGHT / 2);
+    QCanvasPath rect;
+    rect.rect(0, -logicalSize.width() / 4.0, logicalSize.height() / 2.0, logicalSize.width() / 4.0);
+
+    // Left half without a path group, right half with one
+    QRhiCommandBuffer *cb;
+    rhi->beginOffscreenFrame(&cb);
+    pd->resetForNewFrame();
+    pd->beginPaint(cb, rt->rt, Qt::black, logicalSize, 2.0);
+    painter->setFillStyle(brush);
+    for (int i = 0; i < 2; ++i) {
+        painter->save();
+        painter->translate(i * logicalSize.width() / 2.0, 0);
+        painter->rotate(M_PI / 2);
+        painter->scale(2);
+        painter->fill(rect, i == 0 ? -1 : 1);
+        painter->restore();
+    }
+    pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
+    cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
+    pd->renderPaint();
+    cb->endPass();
+    rhi->endOffscreenFrame();
+
+    if (impl == QRhi::Null)
+        return;
+
+    const QImage image = imageFromReadback(rhi.get(), rt->tex);
+    for (const QPoint p : { QPoint(2, 2), QPoint(RT_WIDTH / 2 - 3, RT_HEIGHT - 3),
+                            QPoint(RT_WIDTH / 2 + 2, 2), QPoint(RT_WIDTH - 3, RT_HEIGHT - 3),
+                            QPoint(RT_WIDTH / 3, RT_HEIGHT / 2) }) {
+        const QColor c = image.pixelColor(p);
+        const float r = (p.x() + 0.5f) / RT_WIDTH;
+        const float g = (p.y() + 0.5f) / RT_HEIGHT;
+        QVERIFY2(qAbs(c.red() - r * 255) <= 4 && qAbs(c.green() - g * 255) <= 4
+                         && qAbs(c.blue() - 0.5f * 255) <= 4,
+                 qPrintable(QString::asprintf("(%d, %d) is %d %d %d, expected %.0f %.0f %.0f",
+                                              p.x(), p.y(), c.red(), c.green(), c.blue(),
+                                              r * 255, g * 255, 0.5f * 255)));
+    }
+}
+
+void tst_CanvasRhiRendering::customBrushMaxTextures_data()
+{
+    rhiTestData();
+}
+
+void tst_CanvasRhiRendering::customBrushMaxTextures()
+{
+    QFETCH(QRhi::Implementation, impl);
+    QFETCH(QRhiInitParams *, initParams);
+
+    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
+    if (!rhi)
+        QSKIP("Failed to create QRhi, skip");
+
+    RenderTargetPtr rt = createRenderTarget(rhi.get());
+    QVERIFY(rt);
+
+    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
+    QCanvasPainter *painter = factory->create(rhi.get());
+    QVERIFY(painter);
+    QCanvasRhiPaintDriver *pd = factory->paintDriver();
+
+    const QColor colors[4] = { QColor(255, 0, 0), QColor(0, 255, 0), QColor(0, 0, 255),
+                               QColor(128, 64, 32) };
+    QCanvasCustomBrush brush(QStringLiteral(":/brushes/MaxTexturesBrush.qcb"));
+    QVERIFY(brush.isValid());
+    QCOMPARE(brush.textureNames().size(), 4);
+    QCOMPARE(QCanvasCustomBrushPrivate::get(brush)->program->textureMask(), 0xfu);
+    for (int i = 0; i < 4; ++i) {
+        QImage image(4, 4, QImage::Format_RGBA8888_Premultiplied);
+        image.fill(colors[i]);
+        QVERIFY(brush.setTexture("tex" + QByteArray::number(i), painter->addImage(image)));
+    }
+
+    QRhiCommandBuffer *cb;
+    rhi->beginOffscreenFrame(&cb);
+    pd->resetForNewFrame();
+    pd->beginPaint(cb, rt->rt);
+    painter->setFillStyle(brush);
+    // A concave fill first: its stencil pass uses the default shaders, and
+    // the textures must still be bound for the cover pass of the brush
+    painter->beginPath();
+    painter->moveTo(0, 300);
+    painter->lineTo(800, 300);
+    painter->lineTo(800, 400);
+    painter->lineTo(420, 400);
+    painter->lineTo(400, 360);
+    painter->lineTo(380, 400);
+    painter->lineTo(0, 400);
+    painter->closePath();
+    painter->fill();
+    painter->fillRect(0, 100, 800, 100);
+    pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
+    cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
+    pd->renderPaint();
+    cb->endPass();
+    rhi->endOffscreenFrame();
+
+    if (impl == QRhi::Null)
+        return;
+
+    const QImage image = imageFromReadback(rhi.get(), rt->tex);
+    for (int i = 0; i < 4; ++i) {
+        QVERIFY2(testColor(image, 100 + i * 200, 150, colors[i]), qPrintable(QString::number(i)));
+        QVERIFY2(testColor(image, 100 + i * 200, 330, colors[i]),
+                 qPrintable(QStringLiteral("concave %1").arg(i)));
     }
 }
 

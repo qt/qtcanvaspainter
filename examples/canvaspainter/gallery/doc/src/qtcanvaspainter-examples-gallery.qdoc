@@ -36,10 +36,26 @@
 
     \snippet gallery/galleryitemrenderer.h 0
 
-    initializeResources() registers images, loaded via \l QImage, and shaders for the
-    custom brushes.
+    initializeResources() registers images, loaded via \l QImage:
 
     \snippet gallery/galleryitemrenderer.cpp initialize
+
+    The custom brushes are added to the project with \l qt_add_canvas_brush,
+    which bakes the shaders and generates a \l QCanvasCustomBrush subclass for
+    each brush:
+
+    \snippet gallery/CMakeLists.txt brushes
+
+    The shaders declare their uniforms with default values. The generated
+    classes have setters for them, for example
+    \c{ElectricCloudsBrush::setCloudColor()}:
+
+    \snippet gallery/electricclouds.frag uniforms
+
+    \c main() writes the color of the brush to \c fragColor. Antialiasing,
+    clipping, and the global alpha are applied to it automatically:
+
+    \snippet gallery/electricclouds.frag brush
 
     synchronizeData() takes care of copying GalleryItem data so that it can be
     safely accessed on the \l {Scene Graph and Rendering}{Qt Quick scene graph's

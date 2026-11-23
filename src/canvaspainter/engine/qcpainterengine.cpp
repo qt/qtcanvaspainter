@@ -906,11 +906,15 @@ void QCPainterEngine::fillForClear()
     fillPaint.innerColor = { 0.0f, 0.0f, 0.0f, 0.0f }; // transparent black
     fillPaint.outerColor = fillPaint.innerColor;
 
+    // Not with the custom fill brush, like fillPlainRect()
     const bool wasBlendEnabled = state.blendEnable;
+    const auto prevCustomFill = state.customFill;
     state.blendEnable = false;
+    state.customFill = {};
     QCRhiUncachedPathDrawArgs args { ctx.paths, ctx.pathsCount };
     m_renderer->renderFill(fillPaint, state, ctx.bounds, args, std::nullopt, QCanvasPainter::FillRule::NonZero);
     state.blendEnable = wasBlendEnabled;
+    state.customFill = prevCustomFill;
 
 #ifdef QCPAINTER_PERF_DEBUG
     perf.logEnd(QCPerfLogging::CLEAR);

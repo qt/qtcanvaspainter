@@ -6,9 +6,13 @@
 #include "qcanvascustombrush.h"
 #include "engine/qcpainterengineutils_p.h"
 #include "qcanvascustombrush_p.h"
-#include <QDebug>
-#include <QDataStream>
-#include <QElapsedTimer>
+#include <QtCore/qdebug.h>
+#include <QtCore/qpoint.h>
+#include <QtCore/qrect.h>
+#include <QtCore/qsize.h>
+#include <QtGui/qcolor.h>
+#include <QtGui/qmatrix4x4.h>
+#include <QtGui/qtransform.h>
 
 QT_BEGIN_NAMESPACE
 
@@ -19,250 +23,369 @@ QT_BEGIN_NAMESPACE
     \brief QCanvasCustomBrush is a brush with custom shaders.
     \inmodule QtCanvasPainter
 
-    QCanvasCustomBrush is a stroke/fill brush with custom vertex and/or fragment shaders.
+    QCanvasCustomBrush is a stroke, fill, and text brush with a custom
+    fragment shader and, optionally, a custom vertex shader. A vertex shader
+    alone is not enough. The shaders can declare their own uniforms and
+    textures, which are set from C++ by name with setUniformValue() and
+    setTexture(). Custom brush types with their own API can be created by
+    subclassing QCanvasCustomBrush, see \l{Creating Brush Types}.
 
-    These shaders are expected to be written in Vulkan-style GLSL, similarly to
-    Qt Quick \l ShaderEffect shaders. They must always contain a \c QC_INCLUDE
-    statement, either with \c{"customfrag.glsl"} or \c{"customvert.glsl"}. This
-    makes available a uniform block, the image and font textures, and a few
-    helper functions.
+    The shaders are expected to be written in Vulkan-style GLSL, similarly to
+    Qt Quick \l ShaderEffect shaders. They must always contain a \c QC_BRUSH
+    statement. This makes available the built-in inputs and uniforms, the font
+    texture, and a few helper functions.
 
-    \c iTime is an example of a commonly used member in the built-in uniform
-    block. Calling setAnimationRunning() with \c true will make this value update
-    automatically every frame, and can be used to drive animated content.
+    \section1 A Minimal Brush
 
-    \section1 Built-in Shader Inputs, Uniforms, and Helper Functions
-
-    The \c QC_INCLUDE statement is not a standard preprocessor directive. It is
-    handled by qt_add_custom_brush_shaders() at build time, before the shader is
-    passed to the regular shader compilation pipeline. The statement is replaced
-    by a block of GLSL source code that declares the shader inputs and outputs,
-    the texture samplers, a shared uniform block, and, for fragment shaders, a
-    set of helper functions. Use \c{"customvert.glsl"} in vertex shaders and
-    \c{"customfrag.glsl"} in fragment shaders.
-
-    This means that a custom brush shader does not declare these inputs,
-    outputs, samplers, or uniforms itself; they are all made available by the
-    \c QC_INCLUDE statement.
-
-    \section2 Vertex Shader Interface
-
-    A vertex shader that includes \c{"customvert.glsl"} has the following inputs
-    and outputs declared:
-
-    \list
-    \li \c{in vec2 vertex} - The vertex position in the canvas coordinate
-        system.
-    \li \c{in vec2 tcoord} - The texture coordinate associated with the vertex.
-    \li \c{out vec2 texCoord} - Forwarded to the fragment shader. Typically set
-        to \c tcoord.
-    \li \c{out vec2 fragCoord} - Forwarded to the fragment shader. Typically set
-        to \c vertex.
-    \endlist
-
-    \note These variables are available implicitly via the \c QC_INCLUDE
-    directive. The vertex shader snippet itself must not declare them.
-
-    In addition, the following transformation-related uniforms are available:
-
-    \list
-    \li \c{vec4 viewRect} - The viewport rectangle, as (x, y, width, height).
-    \li \c{int ndcIsYDown} - Non-zero when the normalized device coordinate
-        system has its Y axis pointing downwards, as is the case with some
-        graphics APIs. Take this into account when computing \c gl_Position.
-    \li \c{mat3 vertMatrix} - The current transformation matrix.
-    \endlist
-
-    A vertex shader must write \c gl_Position, and is expected to forward
-    \c texCoord and \c fragCoord to the fragment stage.
-
-    \note Custom vertex shaders are less common. Most custom brushes are
-    expected to use the default, built-in vertex shader in combination with a
-    custom, application-provided fragment shader.
-
-    A typical vertex shader looks like this:
+    A fragment shader that fills with a pulsating color:
 
     \code
         #version 440
 
-        QC_INCLUDE "customvert.glsl"
+        QC_BRUSH
+
+        uniform color color = "#ff0000"; // Color of the brush
 
         void main()
         {
-            texCoord = tcoord;
-            fragCoord = vertex;
-            vec2 v = (vertMatrix * vec3(vertex, 1.0)).xy;
-            if (ndcIsYDown != 0)
-                gl_Position = vec4(2.0 * (v.x + viewRect.x) / viewRect.z - 1.0,
-                                   -1.0 + 2.0 * (v.y + viewRect.y) / viewRect.w, 0.0, 1.0);
-            else
-                gl_Position = vec4(2.0 * (v.x + viewRect.x) / viewRect.z - 1.0,
-                                   1.0 - 2.0 * (v.y + viewRect.y) / viewRect.w, 0.0, 1.0);
+            float pulse = 0.75 + 0.25 * sin(4.0 * qc_time);
+            fragColor = pulse * color;
         }
     \endcode
 
-    \section2 Fragment Shader Interface
+    The brush is added to the project with the \l qt_add_canvas_brush CMake
+    function. It bakes the shaders, generates a brush file (\c{.qcb}) that
+    describes the brush, and optionally a C++ class for the brush:
 
-    A fragment shader that includes \c{"customfrag.glsl"} has the following
-    inputs and output declared:
+    \code
+        qt_add_canvas_brush(app PulseBrush
+            FRAGMENT pulse.frag
+            PREFIX /brushes
+            GENERATE_CLASS
+        )
+    \endcode
+
+    The brush is then used like any other brush, either through the generated
+    class:
+
+    \code
+        #include "pulsebrush.h"
+
+        PulseBrush brush;
+        brush.setColor(Qt::blue);
+        brush.setAnimationRunning(true); // qc_time increases
+        painter->setFillStyle(brush);
+        painter->fillRect(20, 20, 200, 100);
+    \endcode
+
+    or through the brush file:
+
+    \code
+        QCanvasCustomBrush brush(":/brushes/PulseBrush.qcb");
+        brush.setUniformValue("color", QColor(Qt::blue));
+    \endcode
+
+    The brush file is a small JSON file, not a shader. It names the baked
+    \c{.qsb} files of the brush and holds the default values of the uniforms,
+    which the \c{.qsb} files do not contain, see \l qt_add_canvas_brush. The
+    animation time does not advance until setAnimationRunning() is called
+    with \c true.
+
+    \section1 Brush Shaders
+
+    Uniforms are declared at the global scope with
+    \c{uniform <type> <name> [= <default>];}. The supported types are
+    \c float, \c int, \c uint, \c bool, the vector types, \c mat2, \c mat3,
+    \c mat4, arrays of them, and \c color. A \c color is a \c vec4 in the
+    shader and a QColor in C++, and its default value can also be given as
+    \c{"#RRGGBB"} or \c{"#AARRGGBB"}. A comment on the same line documents the
+    uniform. Textures are declared as \c{uniform sampler2D <name>;}, at most
+    four per brush. When a brush has both a vertex and a fragment shader, the
+    uniforms of both are available in both shaders. The names cannot start
+    with \c qc_ or \c gl_, or be names of GLSL built-in functions, such as
+    \c distance or \c noise, which do not work with OpenGL.
+
+    \code
+        uniform color glowColor = "#ff9900"; // Color of the glow
+        uniform float radius = 4.0;
+        uniform vec2 center = vec2(0.5);
+        uniform float weights[4];
+        uniform sampler2D grain;
+    \endcode
+
+    The fragment shader implements \c main(), which writes the premultiplied
+    color of the brush to \c fragColor. Antialiasing, clipping, global alpha,
+    and color effects are applied to it afterwards. Before \c main() is
+    called, the following inputs are set:
 
     \list
-    \li \c{in vec2 texCoord} - The interpolated texture coordinate.
-    \li \c{in vec2 fragCoord} - The interpolated fragment position, in the same
-        coordinate system as the geometry. Commonly used to drive procedural
-        effects.
-    \li \c{out vec4 fragColor} - The resulting fragment color, which the shader
-        must write. The expected output uses premultiplied alpha.
+    \li \c{vec2 qc_position} - The position of the fragment in the user
+        space.
+    \li \c{vec2 qc_canvasPosition} - The position of the fragment in the
+        logical coordinates of the canvas.
+    \li \c{vec2 qc_objectPosition} - The position inside \c qc_bounds, from
+        (0, 0) at the top-left corner to (1, 1) at the bottom-right corner.
+    \li \c{vec2 qc_size} - The size of \c qc_bounds.
+    \li \c{float qc_coverage} - The coverage of the fragment: the
+        antialiasing of fills and strokes, or the glyph alpha of text. The
+        color is multiplied by it after \c main(), which can change it.
     \endlist
 
-    \note These variables are available implicitly via the \c QC_INCLUDE
-    directive. The fragment shader snippet itself must not declare them.
+    The inputs are global variables, so the other functions of the shader can
+    use them too.
 
-    Two texture samplers are available:
-
-    \list
-    \li \c{sampler2D tex} - The image texture.
-    \li \c{sampler2D fontTex} - The font texture, holding a signed distance
-        field of the glyphs. Relevant when the brush is used to fill text.
-    \endlist
-
-    The convenience constants \c TAU (equal to 2 * pi) and \c SQRT2 are also
-    defined.
-
-    \section2 Common Uniforms
-
-    Both vertex and fragment shaders that use \c QC_INCLUDE have access to a
-    shared uniform block. The most commonly used members are:
-
-    \list
-    \li \c{float iTime} - A time value, in seconds, that is updated every frame
-        while isAnimationRunning() is \c true. Use it to drive animations. See
-        setAnimationRunning().
-    \li \c{vec4 data1}, \c{vec4 data2}, \c{vec4 data3}, \c{vec4 data4} - Custom
-        data exposed to the shader. Set these from C++ via setData1(),
-        setData2(), setData3(), and setData4().
-    \li \c{float globalAlpha} - The painter's current global opacity. Fragment
-        shaders should normally multiply \c fragColor by this value.
-    \li \c{vec4 colorEffects} - The active color effect parameters. Normally
-        applied through applyColorEffects() rather than accessed directly.
-    \li \c{float fontAlphaMin}, \c{float fontAlphaMax} - The signed distance
-        field thresholds used when antialiasing glyphs.
-    \endlist
-
-    \section2 Fragment Shader Helper Functions
-
-    The fragment shader include provides the following helper functions:
-
-    \list
-    \li \c{float clipMask()} - Returns the clip (scissor) coverage, in the
-        [0, 1] range, for the current fragment. Multiply \c fragColor by this
-        value to honor the painter's clipping.
-    \li \c{float antialiasingAlpha()} - Returns the antialiasing coverage, in
-        the [0, 1] range, derived from \c texCoord. Multiply \c fragColor by
-        this value to get antialiased edges.
-    \li \c{float sdfFontAlphaRaw()} - Returns the raw signed distance field
-        value sampled from \c fontTex at \c texCoord, without antialiasing.
-        Apply \c smoothstep() manually as needed.
-    \li \c{float sdfFontAlpha()} - Returns the glyph alpha sampled from
-        \c fontTex at \c texCoord, with the default antialiasing applied based
-        on \c fontAlphaMin and \c fontAlphaMax.
-    \li \c{void applyColorEffects(inout vec4 color)} - Applies the active
-        contrast, brightness, and saturation effects to \c color in place.
-    \endlist
-
-    A typical fragment shader computes \c fragColor, multiplies it by
-    \c globalAlpha, optionally multiplies by \c clipMask() and
-    \c antialiasingAlpha() to support clipping and antialiasing, and finally
-    calls applyColorEffects().
-
-    When text is involved, \c sdfFontAlpha() should be taken into account too. For
-    example:
+    A vertex shader also implements \c main(). Before it is called,
+    \c{vec2 qc_position} is the position of the vertex in the user space, and
+    \c main() can move it:
 
     \code
         #version 440
 
-        QC_INCLUDE "customfrag.glsl"
+        QC_BRUSH
 
         void main()
         {
-            float a = 0.6 + 0.2 * sin(0.1 * fragCoord.x + 4.0 * iTime);
-            vec4 color = vec4(a, a, a, 1.0);
-            fragColor = sdfFontAlpha() * globalAlpha * color;
-            applyColorEffects(fragColor);
+            qc_position.y += 5.0 * sin(qc_time + 0.05 * qc_position.x);
+        }
+    \endcode
+
+    The inputs of the fragment shader stay in the coordinates of the shape
+    before the move, while the clipping applies to the moved shape. Shapes
+    drawn with a custom vertex shader are not culled, so the shader can also
+    mirror them.
+
+    \section1 Coordinates
+
+    The positions, sizes and distances of the brush inputs are in the user
+    space: the coordinates the shapes are drawn with, before the transform of
+    the painter. A brush pattern thus moves, rotates and scales with the
+    shape, like the built-in gradients do, and looks the same whether the path
+    is drawn directly or from a path group. \c qc_canvasPosition is the
+    position in the logical coordinates of the canvas instead, for patterns
+    that stay in place on the canvas, and \c qc_canvasSize is the logical
+    size of the canvas.
+
+    \section1 User Uniforms and Textures
+
+    The values of the uniforms and textures declared in the shaders are set
+    with setUniformValue() and setTexture(). Instead of the \c uniform
+    declarations described above, the shaders can also declare their uniforms
+    explicitly in a uniform block using the \c QC_UNIFORMS macro. In that case,
+    if both a vertex and a fragment shader are used, both must declare the same
+    block. The uniforms are limited to 1024 bytes.
+
+    \code
+        QC_UNIFORMS {
+            vec4 innerColor;
+            vec4 outerColor;
+            float radius;
+            vec2 center;
+            float weights[4];
+        };
+    \endcode
+
+    With explicit declarations, up to four textures are declared with the
+    \c QC_TEXTURE(index, name) macro, where \c index is from 0 to 3:
+
+    \code
+        QC_TEXTURE(0, noiseTexture);
+    \endcode
+
+    The names are the names used in the shader, and uniformNames() and
+    textureNames() list them. Names of GLSL built-in functions are not
+    allowed, like with loose declarations. The uniform values are converted to the shader
+    types as follows:
+
+    \table
+    \header \li Shader type \li Accepted C++ types
+    \row \li \c float \li \c float, \c double, \c int, or any type convertible
+        to \c float
+    \row \li \c int, \c uint, \c bool \li \c int, \c uint, \c bool
+    \row \li \c vec2 \li QVector2D, QPointF, QPoint, QSizeF, QSize
+    \row \li \c vec3 \li QVector3D, QColor (red, green, and blue, premultiplied
+        with alpha), or a QString with a color name
+    \row \li \c vec4 \li QVector4D, QColor (premultiplied with alpha), a QString
+        with a color name, QRectF and QRect (x, y, width, height)
+    \row \li \c ivec2 \li QPoint, QSize, and QPointF and QSizeF rounded to
+        integers
+    \row \li \c mat3 \li QTransform
+    \row \li \c mat4 \li QMatrix4x4
+    \row \li vectors and matrices \li A QVariantList of the components, matrices
+        in column-major order.
+    \row \li arrays \li A QVariantList or a list of one of the above element
+        types.
+    \endtable
+
+    Like with Qt Quick \l ShaderEffect, colors are passed to the shader with
+    premultiplied alpha.
+
+    The textures are images added to the painter with
+    QCanvasPainter::addImage(). Unset textures are bound to an empty texture.
+
+    \section2 Texture Filtering
+
+    The flags given to QCanvasPainter::addImage() define the sampling of the
+    texture, the same way as for QCanvasImagePattern:
+
+    \list
+    \li QCanvasPainter::ImageFlag::RepeatX and
+        QCanvasPainter::ImageFlag::RepeatY repeat the texture outside the
+        [0, 1] texture coordinates. Otherwise the edge pixels are repeated.
+    \li QCanvasPainter::ImageFlag::GenerateMipmaps generates mipmaps for the
+        image, and the texture is sampled with trilinear filtering. Use it
+        for detailed images, such as logos and normal maps, drawn smaller than
+        their size. Without mipmaps they alias and get jagged edges. Mipmaps
+        cost a third more memory, but nothing in the shader.
+    \li QCanvasPainter::ImageFlag::Nearest uses the nearest pixel instead of
+        interpolating between the pixels.
+    \endlist
+
+    The same image added with different flags is a different texture.
+
+    \code
+    QCanvasImage normals = painter->addImage(normalMap,
+                                             QCanvasPainter::ImageFlag::GenerateMipmaps);
+    brush.setTexture("normals", normals);
+    \endcode
+
+    The image of a QCanvasOffscreenCanvas, added with
+    QCanvasPainter::addImage(), lets a brush use content drawn by the painter
+    itself.
+
+    \section1 Creating Brush Types
+
+    The \c GENERATE_CLASS option of \l qt_add_canvas_brush generates a brush
+    class with setters for the uniforms and textures. A subclass of
+    QCanvasCustomBrush can also be written by hand, to provide a different
+    API for the brush. The brush is a value type, and a subclass is sliced when it is
+    converted to QCanvasBrush, for example by QCanvasPainter::setFillStyle().
+    Therefore a subclass must not have data members of its own; all the state
+    of the brush is stored into its uniforms and textures. The
+    \c{Q_CANVAS_CUSTOM_BRUSH(Class)} macro verifies this at compile time.
+
+    \code
+        class GlowBrush : public QCanvasCustomBrush
+        {
+            Q_CANVAS_CUSTOM_BRUSH(GlowBrush)
+        public:
+            GlowBrush() : QCanvasCustomBrush(QStringLiteral(":/brushes/GlowBrush.qcb")) {}
+
+            void setGlowColor(const QColor &color) { setUniformValue("glowColor", color); }
+            void setGlowRadius(float radius) { setUniformValue("glowRadius", radius); }
+        };
+    \endcode
+
+    \section1 Built-in Shader Inputs, Uniforms, and Helper Functions
+
+    The \c QC_BRUSH statement is not a standard preprocessor directive. It is
+    handled by qt_add_canvas_brush() at build time, before the shader is
+    passed to the regular shader compilation pipeline. The statement is replaced
+    by a block of GLSL source code that declares the shader inputs and outputs,
+    the font texture sampler, a built-in uniform block, the \c QC_UNIFORMS and
+    \c QC_TEXTURE macros, a set of helper functions, and the actual
+    \c main() of the shader. The \c main() of the brush is renamed to
+    \c qc_main(), and the actual \c main() sets the inputs, calls it, and
+    then applies the coverage, clipping, global alpha, and color effects.
+
+    This means that a custom brush shader does not declare these inputs,
+    outputs, samplers, or uniforms itself. Except for \c fragColor, their names
+    start with \c qc_, which the names of the user uniforms and textures
+    cannot. Names starting with \c qc_ that are not documented here are
+    internal, and they can change.
+
+    \note The built-in uniform block is versioned. A shader baked against the
+    includes of an incompatible Qt version is detected at run time, a warning
+    is printed, and the brush is not drawn. Rebuild the shaders in that case.
+
+    \section2 Built-in Uniforms
+
+    Both vertex and fragment shaders have access to the following built-in
+    uniforms:
+
+    \list
+    \li \c{float qc_time} - The animation time in seconds. It increases while
+        isAnimationRunning() is \c true, and can be set with
+        setAnimationTime(). The time advances once per frame, also when the
+        brush is drawn several times during the frame.
+    \li \c{vec4 qc_bounds} - The bounding rectangle of the current fill, stroke,
+        or text, as (x, y, width, height), in the user space. For strokes,
+        the bounds include half of the line width.
+        Use it to make the brush adapt to the size and position of the shape.
+    \li \c{int qc_drawType} - What is currently drawn: \c QC_DRAW_FILL,
+        \c QC_DRAW_STROKE, or \c QC_DRAW_TEXT.
+    \li \c{float qc_strokeWidth} - The line width of the current stroke. Zero
+        for fills and text.
+    \li \c{vec2 qc_canvasSize} - The size of the canvas in logical
+        coordinates, the coordinates of \c qc_canvasPosition.
+    \li \c{float qc_dpr} - The device pixel ratio of the render target.
+    \li \c{float qc_fontAlphaMin}, \c{float qc_fontAlphaMax} - The signed
+        distance field thresholds used when antialiasing glyphs.
+    \endlist
+
+    \section2 Vertex Shader Interface
+
+    Before \c main() of a vertex shader is called, \c{vec2 qc_position} is
+    the position of the vertex in the user space, and \c main() can move it.
+    The inputs of the fragment shader are forwarded automatically.
+
+    \note Custom vertex shaders are less common. Most custom brushes use the
+    built-in vertex shader in combination with a custom fragment shader.
+
+    \note With a custom vertex shader, the fragment shader runs also when
+    non-convex fills and strokes are drawn into the stencil buffer. The
+    fragment shader should therefore not \c discard fragments.
+
+    \section2 Fragment Shader Interface
+
+    The \c main() of a fragment shader writes the color of the fragment to
+    \c{out vec4 fragColor}, with premultiplied alpha. The inputs are
+    described in \l{Brush Shaders}.
+
+    The following helper functions are available:
+
+    \list
+    \li \c{float qc_sdfFontAlphaRaw()} - Returns the raw signed distance field
+        value of the glyph, without antialiasing. Apply \c smoothstep()
+        manually as needed, for example to create outlines and glows, with
+        the thresholds \c qc_fontAlphaMin and \c qc_fontAlphaMax.
+    \endlist
+
+    A glow around text reaches outside of the glyphs, so the brush sets the
+    coverage itself:
+
+    \code
+        #version 440
+
+        QC_BRUSH
+
+        uniform color glowColor = "#ff9900";
+
+        void main()
+        {
+            float distance = qc_sdfFontAlphaRaw();
+            vec4 glow = glowColor * smoothstep(0.2, qc_fontAlphaMin, distance);
+            vec4 text = vec4(0.0, 0.0, 0.0, 1.0)
+                    * smoothstep(qc_fontAlphaMin, qc_fontAlphaMax, distance);
+            fragColor = mix(glow, text, text.a);
+            qc_coverage = 1.0;
         }
     \endcode
 
     \section1 Adding the Shaders to the Project
 
     Shaders that are used with QCanvasCustomBrush must always be added to the
-    application project via the \l qt_add_custom_brush_shaders CMake function, provided by
-    the Qt Canvas Painter package. This function performs additional
+    application project via the \l qt_add_canvas_brush CMake function,
+    provided by the Qt Canvas Painter package. It performs additional
     preprocessing at build time before internally invoking the standard \c
-    qt_add_shaders().
+    qt_add_shaders(). qt_add_shaders() alone is not suitable for custom brush
+    shaders.
 
-    For example:
-    \code
-        qt_add_custom_brush_shaders(app "app_custombrush_shaders"
-            PREFIX
-                "/shaders"
-            FILES
-                brush1.frag
-        )
-    \endcode
-
-    \section1 Using the Brush
-
-    At run time, the generated \c{.qsb} file can be used for example like this:
-    \code
-        QCanvasCustomBrush customBrush(":/shaders/brush1.frag.qsb"));
-        customBrush.setAnimationRunning(true); // iTime updates automatically
-        // expose custom data to the shader in data1
-        customBrush.setData1(QVector4D(1.0, 2.0, 3.0, 4.0));
-    \endcode
-
-    The QCanvasCustomBrush can then be used in a fill, for example:
-    \code
-        painter->setFillStyle(customBrush);
-    \endcode
-
-    See \l qt_add_custom_brush_shaders for the details of the CMake function, and \l{Qt
-    Shader Tools}{the Qt Shader Tools module documentation} for working with
-    cross-platform shader code in Qt.
-
-    \note Shaders for custom brushes must always contain the \c QC_INCLUDE
-    statement and must be added to the project via the \l qt_add_custom_brush_shaders CMake
-    function. qt_add_shaders() is not suitable for custom brush shaders.
-
-    \note qt_add_custom_brush_shaders translates the shader code to the following targets:
+    \note The shader code is translated to the following targets:
     GLSL \c{300 es}, \c 150, \c 130, HLSL \c{5.0}, and MSL \c{1.2}. There is
     currently no further configurability offered for this.
 
-    \sa qt_add_custom_brush_shaders, {Qt Canvas Painter - Gallery Example}
+    \sa {Custom Brushes}, qt_add_canvas_brush, {Qt Canvas Painter - Gallery Example}
 */
-
-// ***** QCanvasCustomBrushClock *****
-
-qint64 QCanvasCustomBrushClock::nowNs()
-{
-    // Static timer for all instances; thread-safe one-time initialization.
-    static const QElapsedTimer timer = []{ QElapsedTimer t; t.start(); return t; }();
-    return timer.nsecsElapsed();
-}
-
-qreal QCanvasCustomBrushClock::advance(qint64 frameNs)
-{
-    qint64 last = m_lastNs.loadAcquire();
-    // Only the first caller with a newer timestamp adds the step, so the clock
-    // advances once per frame even when shared by many brushes and renderers.
-    while (frameNs > last) {
-        if (m_lastNs.testAndSetOrdered(last, frameNs, last)) {
-            if (last >= 0)
-                m_timeNs.fetchAndAddOrdered(std::min(frameNs - last, MaxStepNs));
-            break;
-        }
-    }
-    return position();
-}
 
 // ***** QCanvasCustomBrushPrivate *****
 
@@ -283,23 +406,10 @@ bool QCanvasCustomBrushPrivate::equals(const QCanvasBrushPrivate &other) const n
     Q_ASSERT(other.type == type);
     const auto &bd = static_cast<const QCanvasCustomBrushPrivate &>(other);
 
-    // The time of a running brush is not part of the value.
-    if (program != bd.program
-        || timeRunning != bd.timeRunning
-        || (!timeRunning && time != bd.time)
-        || data[0] != bd.data[0]
-        || data[1] != bd.data[1]
-        || data[2] != bd.data[2]
-        || data[3] != bd.data[3])
-        return false;
-
-    return true;
+    return QCanvasShaderParameters::operator==(bd);
 }
 
-void QCanvasCustomBrushPrivate::setShaders(const QShader &fragmentShader, const QShader &vertexShader)
-{
-    program = QCanvasBrushProgram::get(fragmentShader, vertexShader);
-}
+// ***** QCanvasCustomBrush *****
 
 QT_DEFINE_QESDP_SPECIALIZATION_DTOR(QCanvasCustomBrushPrivate)
 
@@ -315,12 +425,49 @@ void QCanvasCustomBrush::detach()
 }
 
 /*!
-    Constructs a default custom brush.
+    Constructs a default custom brush without shaders.
 */
 
 QCanvasCustomBrush::QCanvasCustomBrush()
     : d(new QCanvasCustomBrushPrivate)
 {
+}
+
+/*!
+    \since 6.13
+
+    Constructs a custom brush from \a brushFile, the path of a brush file
+    (\c{.qcb}) generated by \l qt_add_canvas_brush. The brush uses the
+    shaders of the brush file, and the uniforms get their default values.
+
+    \sa fragmentShader(), vertexShader()
+*/
+
+QCanvasCustomBrush::QCanvasCustomBrush(const QString &brushFile)
+    : d(new QCanvasCustomBrushPrivate)
+{
+    d->loadBrushFile(brushFile);
+}
+
+/*!
+    \fn QCanvasCustomBrush::QCanvasCustomBrush(const QShader &fragmentShader)
+    \fn QCanvasCustomBrush::QCanvasCustomBrush(const QShader &fragmentShader, const QShader &vertexShader)
+    \since 6.13
+
+    Constructs a custom brush using \a fragmentShader and the optional
+    \a vertexShader. The uniforms start at zero, as their default values
+    are only in the brush files.
+*/
+
+QCanvasCustomBrush::QCanvasCustomBrush(const QShader &fragmentShader)
+    : QCanvasCustomBrush(fragmentShader, QShader())
+{
+}
+
+QCanvasCustomBrush::QCanvasCustomBrush(const QShader &fragmentShader, const QShader &vertexShader)
+    : d(new QCanvasCustomBrushPrivate)
+{
+    d->setShaders(fragmentShader, vertexShader);
 }
 
 /*!
@@ -359,6 +506,10 @@ QCanvasCustomBrush::operator QVariant() const
 
     \return \c true if the custom brush \a lhs is equal to \a rhs; \c false otherwise.
 
+    Brushes are equal when they use the same shaders, uniform values, and
+    textures, and have the same animation running state. The current time of
+    a running animation is not compared.
+
     \sa operator!=()
 */
 bool comparesEqual(const QCanvasCustomBrush &lhs, const QCanvasCustomBrush &rhs) noexcept
@@ -371,217 +522,285 @@ bool comparesEqual(const QCanvasCustomBrush &lhs, const QCanvasCustomBrush &rhs)
     return d->equals(*bd);
 }
 
-#ifndef QT_NO_DATASTREAM
-/*!
-    \fn QDataStream &operator<<(QDataStream &stream, const QCanvasCustomBrush &brush)
-    \relates QCanvasCustomBrush
-
-    Writes the given \a brush to the given \a stream and returns a
-    reference to the \a stream.
-
-    \note This function serializes the shaders loaded from the .qsb files, not
-    the filenames.
-
-    \sa {Serializing Qt Data Types}
-*/
-
-QDataStream &operator<<(QDataStream &s, const QCanvasCustomBrush &b)
-{
-    // Avoid serializing null QShaders to preserve equality after writing and
-    // reading back a custom brush to/from a stream. This is because a QShader
-    // returned by fromSerialized() is never "null".
-    const QShader fragmentShader = b.d->program ? b.d->program->fragmentShader() : QShader();
-    const QShader vertexShader = b.d->program ? b.d->program->vertexShader() : QShader();
-    s << fragmentShader.isValid();
-    if (fragmentShader.isValid())
-        s << fragmentShader.serialized();
-    s << vertexShader.isValid();
-    if (vertexShader.isValid())
-        s << vertexShader.serialized();
-    s << b.d->timeRunning;
-    // While running, the current position is held by the clock, d->time is
-    // only the time at which the brush was last stopped.
-    const float time = (b.d->timeRunning && b.d->clock) ? float(b.d->clock->position())
-                                                        : b.d->time;
-    s << time;
-    for (size_t i = 0; i < std::size(b.d->data); ++i)
-        s << b.d->data[i];
-    return s;
-}
-
-/*!
-    \fn QDataStream &operator>>(QDataStream &stream, QCanvasCustomBrush &brush)
-    \relates QCanvasCustomBrush
-
-    Reads the given \a brush from the given \a stream and returns a
-    reference to the \a stream.
-
-    \sa {Serializing Qt Data Types}
-*/
-
-QDataStream &operator>>(QDataStream &s, QCanvasCustomBrush &b)
-{
-    b.detach();
-    QShader fragmentShader;
-    QShader vertexShader;
-    bool hasFragmentShader, hasVertexShader;
-    s >> hasFragmentShader;
-    if (hasFragmentShader) {
-        QByteArray fragmentShaderData;
-        s >> fragmentShaderData;
-        fragmentShader = QShader::fromSerialized(fragmentShaderData);
-    }
-    s >> hasVertexShader;
-    if (hasVertexShader) {
-        QByteArray vertexShaderData;
-        s >> vertexShaderData;
-        vertexShader = QShader::fromSerialized(vertexShaderData);
-    }
-    b.d->setShaders(fragmentShader, vertexShader);
-    s >> b.d->timeRunning;
-    s >> b.d->time;
-    // The brush must not share the clock of the brush it is streamed into
-    b.d->clock = b.d->timeRunning ? std::make_shared<QCanvasCustomBrushClock>(b.d->time)
-                                  : nullptr;
-    for (size_t i = 0; i < std::size(b.d->data); ++i)
-        s >> b.d->data[i];
-    return s;
-}
-#endif // QT_NO_DATASTREAM
-
 #ifndef QT_NO_DEBUG_STREAM
 /*!
   \internal
 */
-QDebug operator<<(QDebug dbg, const QCanvasCustomBrush &)
+QDebug operator<<(QDebug dbg, const QCanvasCustomBrush &brush)
 {
     QDebugStateSaver saver(dbg);
-    dbg.nospace() << "QCanvasCustomBrush()";
+    dbg.nospace() << "QCanvasCustomBrush(";
+    if (brush.d->program) {
+        dbg << "program=" << brush.d->program->id()
+            << ", valid=" << brush.d->program->isValid()
+            << ", uniforms=" << brush.uniformNames()
+            << ", textures=" << brush.textureNames();
+    }
+    dbg << ')';
     return dbg;
 }
 #endif // QT_NO_DEBUG_STREAM
 
-
 /*!
-    Sets the custom brush to use \a fragmentShader.
-    This must be path to a valid qsb file. The file can be a local file or
-    embedded in the application via the \l{The Qt Resource System}.
+    \since 6.13
+
+    Returns \c true if the brush has valid shaders that can be drawn.
+
+    A brush is invalid when it has no shaders, a shader file could not be
+    loaded, or a shader was built against an incompatible version of the
+    custom brush shader interface.
 */
 
-void QCanvasCustomBrush::setFragmentShader(const QString &fragmentShader)
+bool QCanvasCustomBrush::isValid() const
 {
-    setFragmentShader(QCanvasBrushProgram::loadShader(fragmentShader));
+    return d->isValid();
 }
 
 /*!
-    Sets the custom brush to use \a fragmentShader.
+    \since 6.13
+
+    Returns the fragment shader of the brush.
 */
 
-void QCanvasCustomBrush::setFragmentShader(const QShader &fragmentShader)
+QShader QCanvasCustomBrush::fragmentShader() const
 {
-    detach();
-    d->setShaders(fragmentShader, d->program ? d->program->vertexShader() : QShader());
+    return d->program ? d->program->fragmentShader() : QShader();
 }
 
 /*!
-    Sets the custom brush to use \a vertexShader.
-    This must be path to a valid qsb file. The file can be a local file or
-    embedded in the application via the \l{The Qt Resource System}.
+    \since 6.13
+
+    Returns the vertex shader of the brush.
 */
 
-void QCanvasCustomBrush::setVertexShader(const QString &vertexShader)
+QShader QCanvasCustomBrush::vertexShader() const
 {
-    setVertexShader(QCanvasBrushProgram::loadShader(vertexShader));
+    return d->program ? d->program->vertexShader() : QShader();
 }
 
 /*!
-    Sets the custom brush to use \a vertexShader.
-*/
-
-void QCanvasCustomBrush::setVertexShader(const QShader &vertexShader)
-{
-    detach();
-    d->setShaders(d->program ? d->program->fragmentShader() : QShader(), vertexShader);
-}
-
-/*!
-    Returns true if the time is running.
+    Returns true if the animation is running.
 */
 
 bool QCanvasCustomBrush::isAnimationRunning() const
 {
-    return d->timeRunning;
+    return d->animationRunning;
 }
 
 /*!
-    Sets the time running state to \a running. When this is true, the shader
-    uniform \c iTime is updated automatically, and can be used to get the
-    current animation running time in the shader.
+    Sets the animation running state to \a running. When this is true, the
+    shader uniform \c qc_time increases automatically, and can be used to get
+    the current animation running time in the shader. Setting this to \c false
+    pauses the animation, and setting it back to \c true resumes it from the
+    same time.
 
-    The time advances once per rendered frame, also when the brush is drawn
-    several times during the frame, and it is shared by all the copies of the
-    brush.
+    The time advances once per rendered frame. Copies of a running brush share
+    the time, also when their other properties are modified, so the animation
+    continues smoothly when the brush is set to the painter again. Pausing,
+    resuming, or seeking with setAnimationTime() affects only this brush.
+
+    \l QCanvasPainterItem and \l QCanvasPainterWidget automatically update
+    again when a brush with a running animation was drawn, so the animation
+    does not need to be driven by the application. Each of these frames is a
+    full update: QCanvasPainterItemRenderer::synchronizeData() and
+    QCanvasPainterWidget::paint() are called, so the other animations of the
+    application can use the same frames.
 
     The default value is \c false.
+
+    \sa setAnimationTime()
 */
 
 void QCanvasCustomBrush::setAnimationRunning(bool running)
 {
-    if (d->timeRunning == running)
+    if (d->animationRunning == running)
         return;
     detach();
-    if (running) {
-        // Start a new clock from the kept time, so that stopping and resuming
-        // this brush does not affect the other copies sharing the old clock.
-        d->clock = std::make_shared<QCanvasCustomBrushClock>(d->time);
-    } else if (d->clock) {
-        d->time = float(d->clock->position());
+    d->QCanvasShaderParameters::setAnimationRunning(running);
+}
+
+/*!
+    \since 6.13
+
+    Returns the animation time of the brush in seconds, the value of the
+    \c qc_time shader uniform. When the animation is running, this is the time
+    of the most recently rendered frame.
+
+    \sa setAnimationTime(), setAnimationRunning()
+*/
+
+qreal QCanvasCustomBrush::animationTime() const
+{
+    return d->animationTime();
+}
+
+/*!
+    \since 6.13
+
+    Sets the animation time of the brush to \a seconds, the value of the
+    \c qc_time shader uniform. When the animation is running, it continues
+    from this time.
+
+    To drive the animation from the application instead, for example to
+    synchronize several brushes, stop the animation with
+    setAnimationRunning(false) and set the time for each frame:
+
+    \code
+        brush.setAnimationRunning(false);
+        ...
+        brush.setAnimationTime(elapsedSeconds);
+        painter->setFillStyle(brush);
+    \endcode
+
+    \sa animationTime(), setAnimationRunning()
+*/
+
+void QCanvasCustomBrush::setAnimationTime(qreal seconds)
+{
+    detach();
+    d->QCanvasShaderParameters::setAnimationTime(seconds);
+}
+
+/*!
+    \since 6.13
+
+    Returns the names of the uniforms of the shaders.
+
+    \sa setUniformValue(), uniformValue()
+*/
+
+QList<QByteArray> QCanvasCustomBrush::uniformNames() const
+{
+    QList<QByteArray> names;
+    if (d->program) {
+        for (const QCanvasShaderProgram::Uniform &u : d->program->uniforms())
+            names.append(u.name);
     }
-    d->timeRunning = running;
+    return names;
 }
 
 /*!
-    Sets the uniform data1 value to \a data.
-    This allows setting custom data into shaders.
+    \since 6.13
+
+    Sets the value of the uniform \a name to \a value. Returns \c true on
+    success, and \c false if the shaders do not have a uniform called \a name,
+    or if \a value cannot be converted to the type of the uniform.
+
+    See \l{User Uniforms and Textures} for the supported types.
+
+    \sa uniformValue(), uniformNames()
 */
 
-void QCanvasCustomBrush::setData1(const QVector4D &data)
+bool QCanvasCustomBrush::setUniformValue(QByteArrayView name, const QVariant &value)
 {
+    const QCanvasShaderProgram::Uniform *u = d->program ? d->program->uniform(name) : nullptr;
+    if (!u) {
+        qWarning() << "QCanvasCustomBrush: No uniform called" << name;
+        return false;
+    }
     detach();
-    d->data[0] = data;
+    if (!d->writeUniform(*u, value)) {
+        qWarning() << "QCanvasCustomBrush: Cannot set uniform" << name << "to" << value;
+        return false;
+    }
+    return true;
 }
 
 /*!
-    Sets the uniform data2 value to \a data.
-    This allows setting custom data into shaders.
+    \overload
+    \since 6.13
+
+    Sets the color uniform \a name to \a value.
 */
 
-void QCanvasCustomBrush::setData2(const QVector4D &data)
+bool QCanvasCustomBrush::setUniformValue(QByteArrayView name, Qt::GlobalColor value)
 {
-    detach();
-    d->data[1] = data;
+    return setUniformValue(name, QColor(value));
 }
 
 /*!
-    Sets the uniform data3 value to \a data.
-    This allows setting custom data into shaders.
+    \since 6.13
+
+    Returns the value of the uniform \a name. The returned value has the
+    natural C++ type of the shader type, for example QVector4D for \c vec4,
+    also when the value was set as a QColor. Arrays are returned as a
+    QVariantList.
+
+    Returns an invalid QVariant if there is no uniform called \a name.
+
+    \sa setUniformValue()
 */
 
-void QCanvasCustomBrush::setData3(const QVector4D &data)
+QVariant QCanvasCustomBrush::uniformValue(QByteArrayView name) const
 {
-    detach();
-    d->data[2] = data;
+    const QCanvasShaderProgram::Uniform *u = d->program ? d->program->uniform(name) : nullptr;
+    return u ? d->readUniform(*u) : QVariant();
 }
 
 /*!
-    Sets the uniform data4 value to \a data.
-    This allows setting custom data into shaders.
+    \since 6.13
+
+    Returns the names of the textures of the shaders, declared as
+    \c{uniform sampler2D} or with \c QC_TEXTURE.
+
+    \sa setTexture()
 */
 
-void QCanvasCustomBrush::setData4(const QVector4D &data)
+QList<QByteArray> QCanvasCustomBrush::textureNames() const
 {
-    detach();
-    d->data[3] = data;
+    QList<QByteArray> names;
+    if (d->program) {
+        for (const QCanvasShaderProgram::Texture &t : d->program->textures())
+            names.append(t.name);
+    }
+    return names;
 }
+
+/*!
+    \since 6.13
+
+    Sets the texture \a name to \a image. The image must have been added to
+    the painter that draws with the brush. Returns \c false if the shaders do
+    not have a texture called \a name.
+
+    \sa texture(), textureNames(), QCanvasPainter::addImage()
+*/
+
+bool QCanvasCustomBrush::setTexture(QByteArrayView name, const QCanvasImage &image)
+{
+    const QCanvasShaderProgram::Texture *t = d->program ? d->program->texture(name) : nullptr;
+    if (!t) {
+        qWarning() << "QCanvasCustomBrush: No texture called" << name;
+        return false;
+    }
+    detach();
+    d->textures[t->index] = image;
+    return true;
+}
+
+/*!
+    \since 6.13
+
+    Returns the image set as texture \a name, or a null image if there is no
+    such texture.
+
+    \sa setTexture()
+*/
+
+QCanvasImage QCanvasCustomBrush::texture(QByteArrayView name) const
+{
+    const QCanvasShaderProgram::Texture *t = d->program ? d->program->texture(name) : nullptr;
+    return t ? d->textures[t->index] : QCanvasImage();
+}
+
+/*!
+    \macro Q_CANVAS_CUSTOM_BRUSH(Class)
+    \relates QCanvasCustomBrush
+    \since 6.13
+
+    Verifies at compile time that \a Class inherits QCanvasCustomBrush and
+    has no data members. Place it in the class declaration. Class templates
+    are not checked.
+*/
 
 QT_END_NAMESPACE

@@ -19,7 +19,11 @@ qhp.QtCanvasPainter.virtualFolder       = qtcanvaspainter
 qhp.QtCanvasPainter.indexTitle          = Qt Canvas Painter
 qhp.QtCanvasPainter.indexRoot           =
 
-qhp.QtCanvasPainter.subprojects = examples cmake classes qmltypes
+qhp.QtCanvasPainter.subprojects = manual examples cmake classes qmltypes
+
+qhp.QtCanvasPainter.subprojects.manual.title = Qt Canvas Painter
+qhp.QtCanvasPainter.subprojects.manual.indexTitle = Qt Canvas Painter module topics
+qhp.QtCanvasPainter.subprojects.manual.type = manual
 
 qhp.QtCanvasPainter.subprojects.examples.title = Examples
 qhp.QtCanvasPainter.subprojects.examples.indexTitle = Qt Canvas Painter Examples and Tutorials

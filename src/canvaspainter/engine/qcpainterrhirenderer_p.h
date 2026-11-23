@@ -40,7 +40,18 @@ struct QCRHICall;
 struct QCRHIPath;
 struct QCRHICommonUniforms;
 class QCanvasPath;
-class QCanvasBrushProgram;
+class QCanvasShaderProgram;
+
+// Information about the drawn shape for custom brushes.
+struct QCRhiCustomPaintInfo
+{
+    int drawType = 0; // QCanvasCustomBrushPrivate::DrawType
+    QRectF bounds; // in the user space
+    float strokeWidth = 0.0f; // in the user space
+    // From the transformed vertices to the user space, not used for the
+    // vertices of cached paths
+    QTransform toLocal;
+};
 
 struct QCRHITexture
 {
@@ -184,7 +195,7 @@ public:
     void renderTextFillCustom(
         const QCPaint &paint,
         const QCState &state,
-        QCanvasCustomBrushPrivate *privBrush,
+        const QCanvasCustomBrushPrivate *privBrush,
         const QCRhiDistanceFieldGlyphCache::VertexList &verts,
         const QCRhiDistanceFieldGlyphCache::IndexList &indices);
     int populateFont(
@@ -225,24 +236,35 @@ public:
 
     bool isYUpInNDC() const;
 
+    // Whether a custom brush with a running animation was drawn since the
+    // reset. Items and widgets use this to schedule the next frame.
+    bool hasDrawnRunningAnimation() const { return m_drawnRunningAnimation; }
+    void resetDrawnRunningAnimation() { m_drawnRunningAnimation = false; }
+
 private:
     QRhiGraphicsPipeline *pipeline(const QCRHIPipelineStateKey &key,
                                    QRhiRenderPassDescriptor *rpDesc,
                                    QRhiShaderResourceBindings *srb,
-                                   const QCanvasBrushProgram *program = nullptr);
+                                   const QCanvasShaderProgram *program = nullptr);
     QRhiSampler *sampler(const QCRHISamplerDesc &samplerDescription);
     QRhiResourceUpdateBatch *resourceUpdateBatch();
     void commitResourceUpdates();
     QCRHITexture *findTexture(QRhiTexture *texture) const;
     QCRHITexture *findTexture(int id) const;
-    QRhiShaderResourceBindings *createSrb(int brushImage, int fontImage);
+    QRhiShaderResourceBindings *createSrb(int brushImage, int fontImage,
+                                          const QCRHICall *customCall = nullptr);
     void updateVertUniforms(QCRHICall *call, const QTransform &transform);
 
     QCRHICall *allocCall();
     QCRHITexture *allocTexture();
     int allocVerts(int count);
     int allocIndices(int count);
-    int allocCommonUniforms(int count);
+    int allocCommonUniforms(const QCRHICall *call, int count);
+    int commonUniformSlotSize(const QCRHICall *call) const;
+    int allocUserUniforms(const char *data, int size);
+    bool setupCustomCall(QCRHICall *call, const QCanvasCustomBrushPrivate *privBrush);
+    void useProgram(const std::shared_ptr<const QCanvasShaderProgram> &program);
+    void releaseIdlePrograms();
 
     QCRHICommonUniforms *uniformPtr(int i) const;
     QCanvasCustomBrushPrivate::CommonUniforms *customUniformPtr(int i) const;
@@ -251,9 +273,10 @@ private:
                       float fontAlphaMin, float fontAlphaMax,
                       const QTransform *pointTransform = nullptr);
     void prepareCustomPaint(QCanvasCustomBrushPrivate::CommonUniforms* frag, const QCPaint &paint,
-                            QCanvasCustomBrushPrivate *privBrush, const QCState &state,
+                            const QCanvasCustomBrushPrivate *privBrush, const QCState &state,
                             float width, float aa, float strokeThr,
                             float fontAlphaMin, float fontAlphaMax,
+                            const QCRhiCustomPaintInfo &info,
                             const QTransform *pointTransform = nullptr);
     void bindPipeline(QCRHICall *call,
                       int pipelineIndex, int srbIndex,
@@ -277,6 +300,7 @@ private:
 
     QCContext *ctx = nullptr;
     QCRHIContext *rhiCtx = nullptr;
+    bool m_drawnRunningAnimation = false;
     QCanvasPainter *m_painter = nullptr;
     QCPainterEngine *m_e = nullptr;
     QVector<QCRhiCanvas> m_canvases;

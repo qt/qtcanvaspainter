@@ -7,6 +7,8 @@ qt_internal_add_tool(${target_name}
         CanvasPainter
     SOURCES
         qcshadergen.cpp
+        qcshaderpreprocessor.cpp qcshaderpreprocessor.h
+        qcshaderbuiltins.h
     LIBRARIES
         Qt::Core
     EXTRA_CMAKE_FILES
@@ -23,6 +25,7 @@ qt_add_resources(${target_name}
         shader_includes
     FILES
         shader_includes/common.glsl
+        shader_includes/canvascommon.glsl
         shader_includes/customvert.glsl
         shader_includes/customfrag.glsl
 )

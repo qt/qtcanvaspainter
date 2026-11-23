@@ -18,6 +18,8 @@
 //
 
 #include "qcanvaspainteritemrenderer.h"
+#include <QtCore/qpointer.h>
+#include <QtQuick/qquickitem.h>
 #include "engine/qcpainterengineutils_p.h"
 #include "qcanvasdebugcountervisualizer_p.h"
 
@@ -42,6 +44,7 @@ public:
     QCanvasPainterItemRenderer *q_ptr;
 
     QQuickWindow *m_window = nullptr;
+    QPointer<QQuickItem> m_item;
 
     bool m_sharedPainter = true;
     QMetaObject::Connection m_sharedPainterNewFrameConn;

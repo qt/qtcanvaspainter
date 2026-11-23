@@ -1,8 +1,14 @@
 #version 440
 
-QC_INCLUDE "customfrag.glsl"
+QC_BRUSH
 
-// Shader snippets taken from QQEM NoiseHelper and ElectricClounds nodes.
+const float TAU = 6.28318530718;
+
+// Shader snippets taken from QQEM NoiseHelper and ElectricClouds nodes.
+
+//! [uniforms]
+uniform color cloudColor = "#ffffff"; // Color of the clouds
+//! [uniforms]
 
 // Hash from uvec2 to float
 float _hash21( uvec2 x )
@@ -13,7 +19,7 @@ float _hash21( uvec2 x )
 }
 
 // Hash from vec2 to float
-// Can be used directly with fragCoord
+// Can be used directly with a position
 float hash21(vec2 n)
 {
     uvec2 uin = uvec2(n);
@@ -41,19 +47,22 @@ float pseudo3dNoise(vec3 pos) {
             dot(pseudo3dNoiseLevel(i + vec2(1.0, 1.0), pos.z), f - vec2(1.0, 1.0)),
             blend.x),
         blend.y);
-    return noiseVal * SQRT2;
+    return noiseVal * sqrt(2.0);
 }
 
+//! [brush]
+// Writes the premultiplied color of the brush. Antialiasing, clipping,
+// global alpha, and color effects are applied to it afterwards.
 void main()
 {
-    vec3 iResolution = vec3(500, 500, 1);
-    int electricCloudLevels = 5;
-    vec4 electricCloudColor = data1;
-    vec2 uv = fragCoord.xy / iResolution.y;
+    const int electricCloudLevels = 5;
+    // The clouds follow the filled or stroked shape and scale with its height.
+    float scale = 0.4;
+    vec2 uv = scale * qc_objectPosition * qc_size / qc_size.y;
     float cloudVal = 0.0;
     float sum = 0.0;
     float multiplier = 1.0;
-    float time = iTime * 0.2;
+    float time = qc_time * 0.5;
     for (int i = 0; i < electricCloudLevels; i++) {
         vec3 noisePos = vec3(uv, time / multiplier);
         cloudVal += multiplier * abs(pseudo3dNoise(noisePos));
@@ -62,14 +71,7 @@ void main()
         uv = 2.0 * uv;
     }
     cloudVal /= sum;
-    fragColor.a = 1.0;
-    fragColor.rgb = mix(fragColor.rgb, vec3(cos(TAU * cloudVal)) * electricCloudColor.rgb * fragColor.a, electricCloudColor.a);
-
-    // Note: If you don't need clipping support, remove clipMask().
-    // Note: If you don't need antialiasing support, remove antialiasingAlpha().
-    //fragColor *= globalAlpha * antialiasingAlpha() * clipMask();
-    fragColor *= globalAlpha * antialiasingAlpha();
-
-    // Note: Disable this if you don't want color effects to affect.
-    applyColorEffects(fragColor);
+    // cloudColor is premultiplied
+    fragColor = vec4(vec3(cos(TAU * cloudVal)) * cloudColor.rgb, cloudColor.a);
 }
+//! [brush]

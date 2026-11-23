@@ -1,0 +1,11 @@
+{
+    "fragmentShader": "uniformbrush.frag.qsb",
+    "kind": "brush",
+    "name": "missingvertex",
+    "textures": [
+    ],
+    "uniforms": [
+    ],
+    "version": 1,
+    "vertexShader": "missing.vert.qsb"
+}

@@ -47,15 +47,30 @@ target_link_libraries(qcgalleryexample PRIVATE
     Qt6::CanvasPainter
 )
 
-qt_add_custom_brush_shaders(qcgalleryexample "qcgallery_custombrush_shaders"
-    PREFIX
-        "/qcgalleryexample"
-    FILES
-        brush1.frag
-        brush2.frag
-        brush3.frag
-        brush4.frag
-        brush3.vert
+#! [brushes]
+# Each brush gets a generated C++ class, for example ElectricCloudsBrush
+# in electriccloudsbrush.h, with setters for the uniforms of the shaders.
+qt_add_canvas_brush(qcgalleryexample ElectricCloudsBrush
+    FRAGMENT electricclouds.frag
+    PREFIX /qcgalleryexample
+    GENERATE_CLASS
+)
+#! [brushes]
+qt_add_canvas_brush(qcgalleryexample PlasmaBrush
+    FRAGMENT plasma.frag
+    PREFIX /qcgalleryexample
+    GENERATE_CLASS
+)
+qt_add_canvas_brush(qcgalleryexample WobbleTextBrush
+    FRAGMENT wobbletext.frag
+    VERTEX wobbletext.vert
+    PREFIX /qcgalleryexample
+    GENERATE_CLASS
+)
+qt_add_canvas_brush(qcgalleryexample GlowTextBrush
+    FRAGMENT glowtext.frag
+    PREFIX /qcgalleryexample
+    GENERATE_CLASS
 )
 
 install(TARGETS qcgalleryexample

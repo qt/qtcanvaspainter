@@ -19,42 +19,12 @@
 
 #include "qcanvasbrush_p.h"
 #include "qcanvascustombrush.h"
-#include "qcanvasbrushprogram_p.h"
-#include <QtCore/qatomic.h>
+#include "qcanvasshaderprogram_p.h"
 #include <QtCore/qshareddata.h>
-#include <qvectornd.h>
-#include <rhi/qshader.h>
-#include <memory>
 
 QT_BEGIN_NAMESPACE
 
-// Animation clock of a custom brush. Shared by all copies of the brush, also
-// over detaching, so modifying a copy of the brush does not restart the
-// animation. The clock is advanced by the renderers using frame timestamps,
-// at most once per timestamp, so drawing the brush several times per frame
-// does not speed up the animation.
-class Q_CANVASPAINTER_EXPORT QCanvasCustomBrushClock
-{
-public:
-    // Steps larger than this are clamped, so that the animation does not
-    // jump after the brush has not been rendered for a long while.
-    static constexpr qint64 MaxStepNs = 5000 * 1000 * 1000LL;
-
-    explicit QCanvasCustomBrushClock(qreal startSeconds = 0)
-        : m_timeNs(qint64(startSeconds * 1e9)) {}
-
-    static qint64 nowNs();
-
-    // Advances the clock to frameNs and returns the position in seconds.
-    qreal advance(qint64 frameNs);
-    qreal position() const { return m_timeNs.loadAcquire() * 1e-9; }
-
-private:
-    QAtomicInteger<qint64> m_timeNs = 0;
-    QAtomicInteger<qint64> m_lastNs = -1;
-};
-
-class QCanvasCustomBrushPrivate : public QCanvasBrushPrivate
+class QCanvasCustomBrushPrivate : public QCanvasBrushPrivate, public QCanvasShaderParameters
 {
 public:
     QCanvasCustomBrushPrivate() : QCanvasBrushPrivate(QCanvasBrush::BrushType::Custom) {}
@@ -78,9 +48,11 @@ public:
         return create(static_cast<QCanvasCustomBrushPrivate *>(QCanvasBrushPrivate::get(brush)));
     }
 
+    // Matches qcCustomBrushCommonV1 in customfrag.glsl and customvert.glsl.
+    // 256 bytes, the first 112 the same as in QCRHICommonUniforms. Shaders
+    // baked against it must keep working, so additions only replace reserved
+    // fields, also in the first 112 bytes.
     struct CommonUniforms {
-        // Total size 112 + 112 = 224 bytes.
-        // Built-in variables size is 112 bytes
         float scissorMat[12]; // matrices are actually 3 vec4s
         float scissorExt[2];
         float scissorScale[2];
@@ -93,31 +65,42 @@ public:
         int type;
         float globalAlpha;
         int unusedInt;
-        // Custom input size is 112 bytes.
-        float iTime;
+        // Custom brush input size is 144 bytes.
+        float time;
         int alphaIsRed;
-        // Take into use when needed
-        int unused1;
-        float unused3;
-        QVector4D data[4];
-        // Take these into use when needed
-        float unused2[8];
+        int drawType;
+        float strokeWidth; // in the user space
+        float bounds[4]; // in the user space
+        float dpr;
+        float reserved1;
+        float canvasSize[2]; // logical
+        // The affine transforms of the vertex positions to the user space and
+        // to the canvas space: the x and y axes, and the origins
+        float localAxes[4];
+        float canvasAxes[4];
+        float origins[4]; // local in 0-1, canvas in 2-3
+        float reserved2[12];
+    };
+    static_assert(sizeof(CommonUniforms) == 256);
+
+    // Values of qc_drawType
+    enum DrawType {
+        DrawFill = 0,
+        DrawStroke = 1,
+        DrawText = 2
     };
 
-    void setShaders(const QShader &fragmentShader, const QShader &vertexShader);
-    // Returns the animation time in seconds for a frame rendered at frameNs.
-    float currentTime(qint64 frameNs) const
+    using QCanvasShaderParameters::isValid;
+    void setShaders(const QShader &fragmentShader, const QShader &vertexShader)
     {
-        if (!timeRunning || !clock)
-            return time;
-        return float(clock->advance(frameNs));
+        QCanvasShaderParameters::setShaders(QCanvasShaderProgram::Kind::Brush, fragmentShader,
+                                            vertexShader);
     }
-
-    std::shared_ptr<const QCanvasBrushProgram> program;
-    std::shared_ptr<QCanvasCustomBrushClock> clock;
-    bool timeRunning = false;
-    float time = 0; // The time when not running
-    QVector4D data[4];
+    // Uses the shaders and default values of a .qcb file
+    void loadBrushFile(const QString &fileName)
+    {
+        loadShaderFile(QCanvasShaderProgram::Kind::Brush, fileName);
+    }
 };
 
 QT_END_NAMESPACE

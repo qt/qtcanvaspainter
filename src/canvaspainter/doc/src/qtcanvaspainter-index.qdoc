@@ -31,8 +31,14 @@ does.
 
 \include {module-use.qdocinc} {building with cmake} {CanvasPainter}
 
-Shaders used with \l QCanvasCustomBrush are added to the project with the
-\l qt_add_custom_brush_shaders CMake function.
+Custom brushes, \l QCanvasCustomBrush, are added to the project with the
+\l qt_add_canvas_brush CMake function.
+
+\section1 Overviews
+
+\list
+\li \l{Custom Brushes}
+\endlist
 
 \section1 Class Reference
 \list

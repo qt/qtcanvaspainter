@@ -55,16 +55,6 @@ void GalleryItemRenderer::initializeResources(QCanvasPainter *painter)
                                      QCanvasPainter::ImageFlag::GenerateMipmaps);
     image3NearestMips = painter->addImage(QImage(":/images/pattern2.png"),
                                             QCanvasPainter::ImageFlag::Nearest | QCanvasPainter::ImageFlag::GenerateMipmaps);
-    m_customBrush.setFragmentShader(":/qcgalleryexample/brush1.frag.qsb");
-    m_customBrush2.setFragmentShader(":/qcgalleryexample/brush2.frag.qsb");
-    m_customBrush3.setFragmentShader(":/qcgalleryexample/brush3.frag.qsb");
-    m_customBrush3.setVertexShader(":/qcgalleryexample/brush3.vert.qsb");
-    m_customBrush4.setFragmentShader(":/qcgalleryexample/brush4.frag.qsb");
-    // Enable iTime animations
-    m_customBrush.setAnimationRunning(true);
-    m_customBrush2.setAnimationRunning(true);
-    m_customBrush3.setAnimationRunning(true);
-    m_customBrush4.setAnimationRunning(true);
 }
 //![initialize]
 
@@ -87,6 +77,13 @@ void GalleryItemRenderer::synchronizeData(QCanvasPainterItem *item)
             m_sizeChanged = false;
         }
         loadTigerPath();
+        if (m_viewIndex == 4 || m_viewIndex == 14) {
+            // Animate the views with custom brushes
+            m_customBrush.setAnimationRunning(true);
+            m_customBrush2.setAnimationRunning(true);
+            m_customBrush3.setAnimationRunning(true);
+            m_customBrush4.setAnimationRunning(true);
+        }
     }
 
 }
@@ -1581,7 +1578,7 @@ void GalleryItemRenderer::drawCustomBrushes() {
 
     QRectF rect1(posX,posY,w,h);
     // Set the color for custom brush
-    m_customBrush.setData1(QVector4D(1.0, 0.0, 0.0, 1.0));
+    m_customBrush.setCloudColor(QColorConstants::Red);
     painter()->setAntialias(1.0f);
     painter()->setLineWidth(border);
     painter()->setFillStyle(m_customBrush);
@@ -1593,8 +1590,8 @@ void GalleryItemRenderer::drawCustomBrushes() {
 
     posY += h + border + margin;
     QRectF rect2(posX,posY,w,h);
-    // Adjust the color in custom data
-    m_customBrush.setData1(QVector4D(1.0, 1.0, 0.0, 1.0));
+    // Adjust the color of the brush
+    m_customBrush.setCloudColor(QColorConstants::Yellow);
     painter()->setStrokeStyle(m_customBrush);
     painter()->setFillStyle(Qt::transparent);
     painter()->beginPath();
@@ -1604,9 +1601,9 @@ void GalleryItemRenderer::drawCustomBrushes() {
 
     posY += h + border + margin;
     QRectF rect3(posX,posY,w,h);
-    // Adjust the color in custom data
-    m_customBrush.setData1(QVector4D(1.0, 1.0, 1.0, 1.0));
-    m_customBrush2.setData1(QVector4D(1.0, 1.0, 1.0, 1.0));
+    // Adjust the colors of the brushes
+    m_customBrush.setCloudColor(QColorConstants::White);
+    m_customBrush2.setPhase(QVector3D(1.0f, 1.0f, 1.0f));
     painter()->setStrokeStyle(m_customBrush2);
     painter()->setFillStyle(m_customBrush);
     painter()->setLineWidth(border*0.3);
@@ -1621,7 +1618,7 @@ void GalleryItemRenderer::drawCustomBrushes() {
     painter()->moveTo(posX, posY);
     painter()->bezierCurveTo(posX+w*0.2f*m_animationSine, posY+h*0.8f*m_animationSine, posX+w*0.8f*m_animationSine, posY-h*0.2f*m_animationSine, posX+w, posY+h);
     painter()->setLineCap(QCanvasPainter::LineCap::Round);
-    m_customBrush2.setData1(QVector4D(m_animationSine, 0.0, 0.0, 1.0));
+    m_customBrush2.setPhase(QVector3D(m_animationSine, 0.0f, 0.0f));
     painter()->setStrokeStyle(m_customBrush2);
     painter()->setLineWidth(w * 0.04f);
     painter()->stroke();
@@ -1802,8 +1799,7 @@ void GalleryItemRenderer::drawTextsBrushes() {
     posY += margin + fontSize2;
     f.setPixelSize(fontSize1);
     painter()->setFont(f);
-    // Font color in data1
-    m_customBrush4.setData1(QVector4D(0.0, 0.0, 0.0, 1.0));
+    m_customBrush4.setTextColor(QColorConstants::Black);
     painter()->setFillStyle(m_customBrush4);
     QString glowingString("Text with some glowing");
     painter()->fillText(glowingString, posX, posY);

@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GFDL-1.3-no-invariants-only
 
 /*!
-    \page qt-add-custom-brush-shaders.html
+    \page qt-add-canvas-brush.html
     \ingroup cmake-commands-qtcanvaspainter
-    \title qt_add_custom_brush_shaders
-    \keyword qt_add_custom_brush_shaders()
-    \summary {Prepares custom brush shaders and adds them to the Qt resource system}
-    \brief Prepares QCanvasCustomBrush shaders and adds them to the Qt resource system.
+    \title qt_add_canvas_brush
+    \keyword qt_add_canvas_brush()
+    \summary {Builds a custom brush and adds it to the Qt resource system}
+    \brief Builds the shaders of a QCanvasCustomBrush, generates its brush file,
+    and optionally a C++ class for it.
 
     The command is defined in the \c CanvasPainter component of the \c Qt6 package,
     which can be loaded like so:
@@ -16,89 +17,116 @@
     find_package(Qt6 REQUIRED COMPONENTS CanvasPainter)
     \endcode
 
-    \cmakecommandsince 6.12
+    \cmakecommandsince 6.13
 
     \section1 Synopsis
 
     \badcode
-    qt_add_custom_brush_shaders(target resource_name
-        FILES file1 [file2 ...]
+    qt_add_canvas_brush(target name
+        FRAGMENT fragment_file
+        [VERTEX vertex_file]
         [PREFIX resource_path]
-        [BASE base_path]
-        [OUTPUTS output1 [output2 ...]]
+        [GENERATE_CLASS]
         [DEFINES "name1=value1;name2=value2"]
         [OUTPUT_TARGETS out_targets_var]
     )
     \endcode
 
-    \versionlessCMakeCommandsNote qt6_add_custom_brush_shaders()
+    \versionlessCMakeCommandsNote qt6_add_canvas_brush()
 
     \section1 Description
 
-    When using \c qt_add_custom_brush_shaders, the build system invokes a Qt Canvas Painter
-    preprocessing step followed by the \l{QSB Manual}{qsb} tool automatically,
-    and the resulting \c{.qsb} files get added to the resource system
-    implicitly. At run time, the application accesses the generated \c{.qsb}
-    file via the Qt resource system and passes its path to a \l
-    QCanvasCustomBrush.
+    \c qt_add_canvas_brush processes the shaders of a custom brush together:
+    the \c uniform declarations of both shaders are collected into a single
+    uniform block, and the \c main() functions of the shaders are wrapped in
+    the ones that set the inputs and apply the antialiasing. See \l
+    QCanvasCustomBrush for writing the shaders. The shaders are then baked
+    with the \l{QSB Manual}{qsb} tool, like with \l qt_add_shaders().
+
+    The following files are added to the resource system under \c PREFIX:
+
+    \list
+    \li \c{<name>.frag.qsb} and, with \c VERTEX, \c{<name>.vert.qsb} - the
+        baked shaders.
+    \li \c{<name>.qcb} - the brush file. Construct a QCanvasCustomBrush with
+        the path of this file.
+    \endlist
+
+    The brush file is not a shader. It is a small JSON file that describes the
+    brush, with what the baked \c{.qsb} files cannot hold:
+
+    \list
+    \li The names of the fragment and vertex shader files, relative to the
+        brush file. One path sets both shaders of the brush.
+    \li The default values of the uniforms, such as \c{uniform float radius
+        = 2.5;}. They are removed from the GLSL before the shaders are baked,
+        so a brush constructed from the shaders of the \c{.qsb} files, as
+        QShader objects, starts with all its uniforms zero.
+    \li The names and types of the uniforms and textures.
+    \endlist
+
+    The format of the file is internal to Qt Canvas Painter, and it can
+    change. Generate it with qt_add_canvas_brush() instead of writing it by
+    hand.
+
+    With \c GENERATE_CLASS, a C++ header \c{<lowercase name>.h} is generated and
+    added to the include path of \c target. It declares the class \c name,
+    a QCanvasCustomBrush subclass with a setter for each uniform and texture.
 
     \section1 Example
 
-    Assume that we have an application that wants to render with a custom brush
-    whose fragment shader is implemented in \c{brush1.frag}. The
-    QCanvasCustomBrush refers to \c{brush1.frag.qsb}. To ensure this \c{.qsb}
-    file gets generated at build time:
-
     \badcode
-    find_package(Qt6 REQUIRED COMPONENTS CanvasPainter)
-
-    qt_add_executable(exampleapp
-        main.cpp
-    )
-
-    qt_add_custom_brush_shaders(exampleapp "exampleapp_custombrush_shaders"
-        PREFIX
-            "/shaders"
-        FILES
-            brush1.frag
+    qt_add_canvas_brush(app GlowBrush
+        FRAGMENT glow.frag
+        VERTEX glow.vert
+        PREFIX /brushes
+        GENERATE_CLASS
     )
     \endcode
 
-    The above is sufficient to enable the application to access
-    \c{:/shaders/brush1.frag.qsb} at run time:
+    The brush can then be used with the generated class:
 
     \code
-        QCanvasCustomBrush customBrush(":/shaders/brush1.frag.qsb");
+        #include "glowbrush.h"
+
+        GlowBrush brush;
+        brush.setGlowColor(Qt::yellow);
+        painter->setFillStyle(brush);
     \endcode
 
-    The original Vulkan-style GLSL source code (\c{brush1.frag}) is not included
-    in the application's executable and does not need to be shipped. If there
-    are errors in the shader code, the compiler messages are printed at build
-    time and the build fails. When changing the shader source file, the changes
-    are picked up automatically in the next build, like they would for C++ and
-    other source files.
+    or without it, through the brush file:
+
+    \code
+        QCanvasCustomBrush brush(":/brushes/GlowBrush.qcb");
+        brush.setUniformValue("glowColor", QColor(Qt::yellow));
+    \endcode
+
+    The original Vulkan-style GLSL source code is not included in the
+    application's executable and does not need to be shipped. If there are
+    errors in the shader code, the compiler messages are printed at build time
+    and the build fails. Changes in the shader source files are picked up
+    automatically in the next build, like for C++ and other source files.
 
     \section1 Relationship to qt_add_shaders
 
-    \c qt_add_custom_brush_shaders is dedicated to shaders that are used with \l
+    \c qt_add_canvas_brush is dedicated to the shaders of \l
     QCanvasCustomBrush. It performs additional preprocessing at build time
-    before internally invoking the standard \l qt_add_shaders()
-    from the \l{Qt Shader Tools} module.
+    before internally invoking the standard \l qt_add_shaders() from the
+    \l{Qt Shader Tools} module. The standard \c qt_add_shaders function is not
+    suitable for these shaders, because it does not perform the Qt Canvas
+    Painter specific preprocessing.
 
-    \note Shaders for custom brushes must always contain a \c QC_INCLUDE
-    statement, either with \c{"customfrag.glsl"} or \c{"customvert.glsl"}, and
-    must be added to the project via \c qt_add_custom_brush_shaders. The standard \c
-    qt_add_shaders function is not suitable for custom brush shaders, because it
-    does not perform the Qt Canvas Painter specific preprocessing.
+    \note The shader interface provided by \c QC_BRUSH is versioned. Shaders
+    baked against the includes of an incompatible Qt version are rejected at run
+    time with a warning, and need to be rebuilt.
 
-    See \l qt_add_shaders() for the general concepts of
-    working with cross-platform shader code in Qt, and \l QCanvasCustomBrush for
-    details on authoring custom brush shaders.
+    See \l qt_add_shaders() for the general concepts of working with
+    cross-platform shader code in Qt.
 
     \section1 Target Languages
 
-    \c qt_add_custom_brush_shaders translates the shader code to a fixed set of targets,
-    suitable for the graphics APIs Qt Canvas Painter supports:
+    The shaders are translated to a fixed set of targets, suitable for the
+    graphics APIs Qt Canvas Painter supports:
 
     \list
     \li SPIR-V (for Vulkan)
@@ -114,47 +142,19 @@
 
     \section1 Arguments
 
-    The type of shader is deduced from the file extension, which must be \c
-    .frag for fragment shaders or \c .vert for vertex shaders.
-
     The first two arguments are positional: \c target is the target the
-    generated resources are added to, and \c resource_name is a name for the
-    generated resource. The name must be unique for each \c qt_add_custom_brush_shaders call
-    within the project.
-
-    \note The \c target passed as the first argument must exist before \c
-    qt_add_custom_brush_shaders is called.
-
-    \note Multiple \c qt_add_custom_brush_shaders calls are supported and each must use a
-    unique \c resource_name.
-
-    The remaining arguments are keyword based:
+    generated resources are added to, and \c name is the name of the brush,
+    which must be a valid C++ identifier and unique within the target.
 
     \list
-
-    \li \c FILES - The list of shader source files (\c{.frag} or \c{.vert}) to
-    compile. This keyword is mandatory.
-
-    \li \c PREFIX - The resource path prefix under which the generated \c{.qsb}
-    files are made available in the resource system.
-
-    \li \c BASE - A base path that is stripped from the generated resource
-    aliases, analogous to the \c BASE argument of \c qt_add_resources.
-
-    \li \c OUTPUTS - When the name of a generated \c{.qsb} file needs to be
-    different from the source, this list can contain an entry for each item in
-    \c FILES, specifying the output file name. This is typically used when one
-    shader source serves as the input for multiple \c{.qsb} files that differ
-    via \c DEFINES.
-
+    \li \c FRAGMENT - The fragment shader of the brush (\c{.frag}). Mandatory.
+    \li \c VERTEX - The vertex shader of the brush (\c{.vert}). Optional.
+    \li \c PREFIX - The resource path prefix of the generated files.
+    \li \c GENERATE_CLASS - Generates a C++ class for the brush.
     \li \c DEFINES - Defines macros that are active during shader compilation.
-    The list has the form \c{"name1=value1;name2=value2"}.
-
-    \li \c OUTPUT_TARGETS - When using \c qt_add_custom_brush_shaders with static libraries,
-    one or more special targets are generated. Pass a variable name here to
-    retrieve these targets, for example to perform additional processing on
-    them.
-
+    \li \c OUTPUT_TARGETS - When using \c qt_add_canvas_brush with static
+        libraries, one or more special targets are generated. Pass a variable
+        name here to retrieve these targets.
     \endlist
 
     \sa QCanvasCustomBrush, qt_add_shaders()

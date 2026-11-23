@@ -83,6 +83,9 @@ private slots:
     void testEvenOddHoleAntialiasing();
     void testVectorPathStencilClip();    
 
+    // custom brushes
+    void testCustomBrushes();
+
 private:
     float width() const { return canvasPixelSize.width(); }
     float height() const { return canvasPixelSize.height(); }

@@ -1,80 +1,120 @@
 // Copyright (C) 2025 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only WITH Qt-GPL-exception-1.0
 
-#define TAU 6.28318530718
-#define SQRT2 1.41421356237
+QC_INTERNAL_INCLUDE "canvascommon.glsl"
 
-layout(binding = 2) uniform sampler2D tex;
-layout(binding = 3) uniform sampler2D fontTex;
-layout(location = 0) in vec2 texCoord;
-layout(location = 1) in vec2 fragCoord;
+// Values of qc_drawType
+#define QC_DRAW_FILL 0
+#define QC_DRAW_STROKE 1
+#define QC_DRAW_TEXT 2
+
+layout(binding = 3) uniform sampler2D qc_fontTexture;
+layout(location = 0) in vec2 qc_texCoord;
+layout(location = 1) in vec2 qc_fragCoord;
+// The position that the vertex shader moved qc_fragCoord to, for the clipping
+layout(location = 2) in vec2 qc_clipCoord;
 layout(location = 0) out vec4 fragColor;
 
-// Custom brushes use binding 1
-layout(std140, binding = 1) uniform commonUBuf {
-    mat3 scissorMat;
-    vec2 scissorExt;
-    vec2 scissorScale;
-    float alphaMult;
-    float strokeThr;
-    float fontAlphaMin;
-    float fontAlphaMax;
-    vec4 colorEffects;
-    int texType;
-    int type;
-    float globalAlpha;
-    int unused1;
-    // Custom input
-    float iTime;
-    int alphaIsRed;
-    float unused2;
-    float unused3;
-    vec4 data1;
-    vec4 data2;
-    vec4 data3;
-    vec4 data4;
-    vec4 unused4[2];
+// Custom brushes use binding 1. The block name is versioned, it must match
+// with QCanvasShaderProgram::BrushCommonUniformBlockName. Shaders baked
+// against it must keep working, so additions only replace reserved fields.
+layout(std140, binding = 1) uniform qcCustomBrushCommonV1 {
+    mat3 qc_scissorMat;
+    vec2 qc_scissorExt;
+    vec2 qc_scissorScale;
+    float qc_alphaMult;
+    float qc_strokeThr;
+    float qc_fontAlphaMin;
+    float qc_fontAlphaMax;
+    vec4 qc_colorEffects;
+    int qc_texType;
+    int qc_type;
+    float qc_globalAlpha;
+    int qc_unused0;
+    // Custom brush input
+    float qc_time;
+    int qc_alphaIsRed;
+    int qc_drawType;
+    float qc_strokeWidth;
+    vec4 qc_bounds;
+    float qc_dpr;
+    float qc_reserved0;
+    vec2 qc_canvasSize;   // logical size of the canvas
+    // The affine transforms from qc_fragCoord to the user space and to the
+    // logical canvas space: the x and y axes, and the origins
+    vec4 qc_localAxes;
+    vec4 qc_canvasAxes;
+    vec4 qc_origins;      // local in xy, canvas in zw
+    vec4 qc_reserved1[3];
 };
 
-float clipMask() {
-    vec2 sc = abs(scissorMat * vec3(fragCoord, 1.0)).xy - scissorExt;
-    sc = vec2(0.5) - sc * scissorScale;
+// The inputs of the brush, set before main() is called. The positions are
+// in the user space, unless noted otherwise.
+vec2 qc_position;          // of the fragment
+vec2 qc_canvasPosition;    // in the logical coordinates of the canvas
+vec2 qc_objectPosition;    // inside qc_bounds, (0, 0) top-left, (1, 1) bottom-right
+vec2 qc_size;              // of qc_bounds
+// The coverage of the fragment: the antialiasing of fills and strokes, or
+// the glyph alpha of text. main() can change it, the color is multiplied by
+// it afterwards.
+float qc_coverage;
+
+float qc_clipMask() {
+    vec2 sc = abs(qc_scissorMat * vec3(qc_clipCoord, 1.0)).xy - qc_scissorExt;
+    sc = vec2(0.5) - sc * qc_scissorScale;
     return clamp(sc.x, 0.0, 1.0) * clamp(sc.y, 0.0, 1.0);
 }
 
-float antialiasingAlpha() {
-    return min(1.0, (1.0 - abs(texCoord.x * 2.0 - 1.0)) * alphaMult) * min(1.0, texCoord.y);
+float qc_antialiasingAlpha() {
+    float a = min(1.0, (1.0 - abs(qc_texCoord.x * 2.0 - 1.0)) * qc_alphaMult) * min(1.0, qc_texCoord.y);
+    return smoothstep(0.0, 1.0, a);
 }
 
 // Returns text texture alpha as-is in the SDF texture.
 // Use smoothstep() to antialiase it as needed.
-float sdfFontAlphaRaw() {
-    vec2 texSize = vec2(textureSize(fontTex, 0));
-    if (alphaIsRed == 0)
-        return texture(fontTex, texCoord / texSize).a;
+float qc_sdfFontAlphaRaw() {
+    vec2 texSize = vec2(textureSize(qc_fontTexture, 0));
+    if (qc_alphaIsRed == 0)
+        return texture(qc_fontTexture, qc_texCoord / texSize).a;
     else
-        return texture(fontTex, texCoord / texSize).r;
+        return texture(qc_fontTexture, qc_texCoord / texSize).r;
 }
 
 // Returns text texture alpha with default antialiasing.
-float sdfFontAlpha() {
-    vec2 texSize = vec2(textureSize(fontTex, 0));
-    float distance;
-    if (alphaIsRed == 0)
-        distance = texture(fontTex, texCoord / texSize).a;
-    else
-        distance = texture(fontTex, texCoord / texSize).r;
+float qc_sdfFontAlpha() {
     // Smooth interpolation to get anti-aliased edges
-    return smoothstep(fontAlphaMin, fontAlphaMax, distance);
+    return smoothstep(qc_fontAlphaMin, qc_fontAlphaMax, qc_sdfFontAlphaRaw());
 }
 
-void applyColorEffects(inout vec4 color) {
-    if (colorEffects[0] > 0.0) {
+void qc_applyColorEffects(inout vec4 color) {
+    if (qc_colorEffects[0] > 0.0) {
         // Contrast + Brightness
-        color.rgb = (color.rgb - 0.5 * color.a) * colorEffects[2] +
-                0.5 * color.a + colorEffects[1] * color.a;
+        color.rgb = (color.rgb - 0.5 * color.a) * qc_colorEffects[2] +
+                0.5 * color.a + qc_colorEffects[1] * color.a;
         // Saturation
         const float gray = dot(color.rgb, vec3(0.299, 0.587, 0.114));
-        color.rgb = mix(vec3(gray), color.rgb, colorEffects[3]);
+        color.rgb = mix(vec3(gray), color.rgb, qc_colorEffects[3]);
     }
+}
+
+// The main() of the brush, renamed by qcshadergen
+void qc_main();
+
+void main()
+{
+    qc_position = qc_localAxes.xy * qc_fragCoord.x + qc_localAxes.zw * qc_fragCoord.y + qc_origins.xy;
+    qc_canvasPosition = qc_canvasAxes.xy * qc_fragCoord.x + qc_canvasAxes.zw * qc_fragCoord.y
+            + qc_origins.zw;
+    qc_size = qc_bounds.zw;
+    qc_objectPosition = (qc_position - qc_bounds.xy) / max(qc_bounds.zw, vec2(1.0e-5));
+    qc_coverage = qc_drawType == QC_DRAW_TEXT ? qc_sdfFontAlpha() : qc_antialiasingAlpha();
+    fragColor = vec4(0.0);
+
+    qc_main();
+
+    // High quality stroking draws the stroke in two passes, see qc_strokeThr.
+    if (qc_drawType == QC_DRAW_STROKE && qc_coverage < qc_strokeThr)
+        discard;
+    fragColor *= qc_coverage * qc_clipMask() * qc_globalAlpha;
+    qc_applyColorEffects(fragColor);
 }

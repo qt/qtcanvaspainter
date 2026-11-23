@@ -26,7 +26,8 @@ QT_BEGIN_NAMESPACE
     Implement the paint() method to perform the rendering.
 
     To expose data from the item to the renderer in a thread-safe manner,
-    implement synchronizeData().
+    implement synchronizeData(). It is called for every frame the item
+    renders, also for the frames that keep custom brush animations running.
 
     The renderer object lives and operates on the \l {Scene Graph and
     Rendering}{Qt Quick scene graph render thread}, if there is one, since that
@@ -242,6 +243,7 @@ void QCanvasPainterItemRenderer::synchronize(QQuickRhiItem * item)
         return;
 
     d->m_window = item->window();
+    d->m_item = item;
     QCanvasPainterItem *realItem = static_cast<QCanvasPainterItem*>(item);
     if (!realItem)
         return;
@@ -374,6 +376,8 @@ void QCanvasPainterItemRenderer::render(QRhiCommandBuffer *cb)
 
     if ((d->m_itemData.width > 0 && d->m_itemData.height > 0)) {
         d->m_renderedOnce = true;
+        QCPainterRhiRenderer &renderer = QCanvasPainterFactoryPrivate::get(d->m_factory)->renderer;
+        renderer.resetDrawnRunningAnimation();
 #ifdef QCPAINTER_PERF_DEBUG
         QCanvasPainterFactoryPrivate::get(d->m_factory)->renderer.engine()->perfLogger()->logStart(QCPerfLogging::PAINT);
 #endif
@@ -396,6 +400,16 @@ void QCanvasPainterItemRenderer::render(QRhiCommandBuffer *cb)
         }
 
         pd->endPaint();
+
+        // Keep custom brush animations running. A full update of the item on
+        // the GUI thread, as update() of the renderer would only repaint
+        // without calling synchronize().
+        if (renderer.hasDrawnRunningAnimation() && d->m_window) {
+            QMetaObject::invokeMethod(d->m_window, [item = d->m_item] {
+                if (item)
+                    item->update();
+            }, Qt::QueuedConnection);
+        }
 
 #ifdef QCPAINTER_PERF_DEBUG
         QCanvasPainterFactoryPrivate::get(d->m_factory)->renderer.engine()->perfLogger()->logEnd(QCPerfLogging::PAINT);

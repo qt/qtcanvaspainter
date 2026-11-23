@@ -1,0 +1,123 @@
+// Copyright (C) 2026 The Qt Company Ltd.
+// SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GFDL-1.3-no-invariants-only
+
+/*!
+    \page qtcanvaspainter-custombrushes.html
+    \title Custom Brushes
+    \brief Creating brushes with custom shaders.
+
+    Custom brushes fill and stroke shapes and text with custom shaders. They
+    can implement any procedural effect: gradients and patterns, animated
+    effects, and text outlines and glows.
+
+    \section1 Writing a Brush
+
+    A brush is a fragment shader, optionally with a vertex shader, written in
+    Vulkan-style GLSL. The \c QC_BRUSH statement makes the built-in inputs and
+    helper functions available. Uniforms are declared with default values,
+    and \c main() writes the premultiplied color of the brush:
+
+    \code
+        #version 440
+
+        QC_BRUSH
+
+        uniform color baseColor = "#2f6bff"; // Color of the brush
+        uniform float waves = 6.0;
+
+        void main()
+        {
+            // qc_objectPosition is (0, 0) at the top-left and (1, 1) at the
+            // bottom-right corner of the drawn shape.
+            float wave = 0.5 + 0.5 * sin(6.2832 * waves * qc_objectPosition.x + 3.0 * qc_time);
+            fragColor = baseColor * (0.6 + 0.4 * wave);
+        }
+    \endcode
+
+    Antialiasing, clipping, global alpha, and color effects of the painter are
+    applied to the color automatically. The same brush works for fills,
+    strokes, and text.
+
+    See \l QCanvasCustomBrush for the shader interface, including textures,
+    the shapes' bounds, and vertex shaders.
+
+    \section1 Adding the Brush to the Project
+
+    The \l qt_add_canvas_brush CMake function bakes the shaders at build time
+    and generates a brush file, and optionally a C++ class for the brush:
+
+    \badcode
+        qt_add_canvas_brush(app WaveBrush
+            FRAGMENT wave.frag
+            PREFIX /brushes
+            GENERATE_CLASS
+        )
+    \endcode
+
+    \section2 Without CMake
+
+    With other build systems, such as qmake, run the tools from the \c bin
+    directory of the Qt installation. \c qcshadergen processes the shaders
+    of the brush together and generates the brush file, and with
+    \c{--header-output} also the C++ class:
+
+    \badcode
+        qcshadergen --name WaveBrush \
+                    --fragment wave.frag --fragment-output out/WaveBrush.frag \
+                    --metadata-output out/WaveBrush.qcb \
+                    --header-output out/wavebrush.h \
+                    --resource-path :/brushes/WaveBrush.qcb
+    \endcode
+
+    A vertex shader is added with \c{--vertex} and \c{--vertex-output}.
+    \c qsb from \l{Qt Shader Tools} then bakes each processed shader:
+
+    \badcode
+        qsb --glsl "300es,150,130" --hlsl 50 --msl 12 \
+            -o out/WaveBrush.frag.qsb out/WaveBrush.frag
+    \endcode
+
+    Add the brush file and the \c{.qsb} files to the same directory in the
+    resources, such as \c{:/brushes}. The brush file refers to the shaders
+    by the name of the brush, as \c{WaveBrush.frag.qsb} and
+    \c{WaveBrush.vert.qsb}, relative to its own directory.
+
+    \section1 Using the Brush
+
+    The generated class has a setter for each uniform:
+
+    \code
+        #include "wavebrush.h"
+
+        WaveBrush brush;
+        brush.setBaseColor(QColor(0xff5f6d));
+        painter->setFillStyle(brush);
+        painter->fillRect(20, 20, 300, 100);
+    \endcode
+
+    Without the generated class, the brush is created from the brush file and
+    the uniforms are set by name:
+
+    \code
+        QCanvasCustomBrush brush(":/brushes/WaveBrush.qcb");
+        brush.setUniformValue("baseColor", QColor(0xff5f6d));
+    \endcode
+
+    \section1 Animations
+
+    The time in the shaders of a brush advances while its animation is
+    running. QCanvasCustomBrush::setAnimationRunning() starts and pauses the
+    animation, and QCanvasCustomBrush::setAnimationTime() seeks it.
+    \l QCanvasPainterItem and \l QCanvasPainterWidget keep updating while
+    brushes with running animations are drawn. These are full updates, also
+    calling QCanvasPainterItemRenderer::synchronizeData().
+
+    \section1 Examples
+
+    \list
+    \li \l{Qt Canvas Painter - Gallery Example} contains animated brushes for
+        shapes and text.
+    \endlist
+
+    \sa QCanvasCustomBrush, qt_add_canvas_brush
+*/

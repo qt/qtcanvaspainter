@@ -19,7 +19,7 @@
 
 #include "qcanvaspainterfactory.h"
 #include "qcanvasrhipaintdriver.h"
-#include "engine/qcpainterrhirenderer_p.h"
+#include <QtCanvasPainter/private/qcpainterrhirenderer_p.h>
 
 QT_BEGIN_NAMESPACE
 

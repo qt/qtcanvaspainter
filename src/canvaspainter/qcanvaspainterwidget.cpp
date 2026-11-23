@@ -205,6 +205,9 @@ void QCanvasPainterWidget::render(QRhiCommandBuffer *cb)
         engine->resetDebugCounters();
     }
 
+    QCPainterRhiRenderer &renderer = QCanvasPainterFactoryPrivate::get(d->m_factory)->renderer;
+    renderer.resetDrawnRunningAnimation();
+
     prePaint(painter);
 
     pd->beginPaint(cb, renderTarget(), d->m_fillColor, size(), devicePixelRatio());
@@ -221,6 +224,10 @@ void QCanvasPainterWidget::render(QRhiCommandBuffer *cb)
     }
 
     pd->endPaint();
+
+    // Keep custom brush animations running
+    if (renderer.hasDrawnRunningAnimation())
+        update();
 
     if (renderDebug) {
         engine->syncDebugCounters();

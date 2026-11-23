@@ -49,6 +49,7 @@ qt_internal_add_resource(tst_baseline_canvaspainting "resources"
         "images/pattern2.png"
         "images/pattern2@2x.png"
         "images/pattern3.png"
+        "images/ramp.png"
         "images/face-smile-bw.png"
         "images/qt_development_white.png"
         "images/qt_development_white@2x.png"
@@ -58,13 +59,32 @@ qt_internal_add_resource(tst_baseline_canvaspainting "resources"
         "fonts/QtEmojiTestFont-Regular.ttf"
 )
 
-qt_add_custom_brush_shaders(tst_baseline_canvaspainting "custombrushes"
-    PREFIX
-        "/"
-    BASE
-        "shaders"
-    FILES
-        "shaders/wobblebrush.vert"
-        "shaders/wobblebrush.frag"
-        "shaders/glowbrush.frag"
+qt_add_canvas_brush(tst_baseline_canvaspainting wobblebrush
+    FRAGMENT "shaders/wobblebrush.frag"
+    VERTEX "shaders/wobblebrush.vert"
+    PREFIX "/"
+)
+
+qt_add_canvas_brush(tst_baseline_canvaspainting glowbrush
+    FRAGMENT "shaders/glowbrush.frag"
+    PREFIX "/"
+)
+
+# The brushes of testCustomBrushes
+qt_add_canvas_brush(tst_baseline_canvaspainting stripebrush
+    FRAGMENT "shaders/stripebrush.frag"
+    PREFIX "/brushes"
+)
+qt_add_canvas_brush(tst_baseline_canvaspainting texturebrush
+    FRAGMENT "shaders/texturebrush.frag"
+    PREFIX "/brushes"
+)
+qt_add_canvas_brush(tst_baseline_canvaspainting canvasbrush
+    FRAGMENT "shaders/canvasbrush.frag"
+    PREFIX "/brushes"
+)
+qt_add_canvas_brush(tst_baseline_canvaspainting wavebrush
+    FRAGMENT "shaders/wavebrush.frag"
+    VERTEX "shaders/wavebrush.vert"
+    PREFIX "/brushes"
 )

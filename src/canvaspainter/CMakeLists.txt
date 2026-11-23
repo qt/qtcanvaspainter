@@ -19,7 +19,7 @@ qt_internal_add_module(CanvasPainter
         qcanvasgradient.cpp qcanvasgradient.h qcanvasgradient_p.h
         qcanvasconicalgradient.cpp qcanvasconicalgradient.h
         qcanvascustombrush.cpp qcanvascustombrush.h qcanvascustombrush_p.h
-        qcanvasbrushprogram.cpp qcanvasbrushprogram_p.h
+        qcanvasshaderprogram.cpp qcanvasshaderprogram_p.h
         qcanvaspath.cpp qcanvaspath.h qcanvaspath_p.h
         qcanvasoffscreencanvas.cpp qcanvasoffscreencanvas.h qcanvasoffscreencanvas_p.h
         qcanvaspainterfactory.cpp qcanvaspainterfactory.h qcanvaspainterfactory_p.h
@@ -83,7 +83,7 @@ qt_internal_add_docs(CanvasPainter
     doc/qtcanvaspainter.qdocconf
 )
 
-qt_internal_add_custom_brush_shaders(CanvasPainter "qcshaders"
+qt_internal_add_custom_canvas_shaders(CanvasPainter "qcshaders"
     PREFIX
         "/qcshaders"
     BASE
@@ -96,7 +96,7 @@ qt_internal_add_custom_brush_shaders(CanvasPainter "qcshaders"
         engine/qcpainter.frag
 )
 
-qt_internal_add_custom_brush_shaders(CanvasPainter "qcshaders_v_custommatrix"
+qt_internal_add_custom_canvas_shaders(CanvasPainter "qcshaders_v_custommatrix"
     PREFIX
         "/qcshaders"
     BASE
@@ -109,7 +109,31 @@ qt_internal_add_custom_brush_shaders(CanvasPainter "qcshaders_v_custommatrix"
         CUSTOM_MATRIX
 )
 
-qt_internal_add_custom_brush_shaders(CanvasPainter "qcshaders_t"
+# Variants for custom brushes, forwarding the clipping position
+qt_internal_add_custom_canvas_shaders(CanvasPainter "qcshaders_v_custombrush"
+    PREFIX
+        "/qcshaders"
+    OUTPUTS
+        qcpainter_custombrush.vert.qsb
+    FILES
+        engine/qcpainter.vert
+    DEFINES
+        CUSTOM_BRUSH
+)
+
+qt_internal_add_custom_canvas_shaders(CanvasPainter "qcshaders_v_custombrush_custommatrix"
+    PREFIX
+        "/qcshaders"
+    OUTPUTS
+        qcpainter_custombrush_custommat.vert.qsb
+    FILES
+        engine/qcpainter.vert
+    DEFINES
+        CUSTOM_BRUSH
+        CUSTOM_MATRIX
+)
+
+qt_internal_add_custom_canvas_shaders(CanvasPainter "qcshaders_t"
     PREFIX
         "/qcshaders"
     FILES
@@ -120,7 +144,7 @@ qt_internal_add_custom_brush_shaders(CanvasPainter "qcshaders_t"
         TEXT_A
 )
 
-qt_internal_add_custom_brush_shaders(CanvasPainter "qcshaders_aa"
+qt_internal_add_custom_canvas_shaders(CanvasPainter "qcshaders_aa"
     PREFIX
         "/qcshaders"
     FILES
@@ -131,7 +155,7 @@ qt_internal_add_custom_brush_shaders(CanvasPainter "qcshaders_aa"
         EDGE_AA
 )
 
-qt_internal_add_custom_brush_shaders(CanvasPainter "qcshaders_aat"
+qt_internal_add_custom_canvas_shaders(CanvasPainter "qcshaders_aat"
     PREFIX
         "/qcshaders"
     FILES
@@ -143,7 +167,7 @@ qt_internal_add_custom_brush_shaders(CanvasPainter "qcshaders_aat"
         TEXT_A
 )
 
-qt_internal_add_custom_brush_shaders(CanvasPainter "qcshaders_sc"
+qt_internal_add_custom_canvas_shaders(CanvasPainter "qcshaders_sc"
     PREFIX
         "/qcshaders"
     FILES
@@ -154,7 +178,7 @@ qt_internal_add_custom_brush_shaders(CanvasPainter "qcshaders_sc"
         SCISSORING
 )
 
-qt_internal_add_custom_brush_shaders(CanvasPainter "qcshaders_sct"
+qt_internal_add_custom_canvas_shaders(CanvasPainter "qcshaders_sct"
     PREFIX
         "/qcshaders"
     FILES
@@ -166,7 +190,7 @@ qt_internal_add_custom_brush_shaders(CanvasPainter "qcshaders_sct"
         TEXT_A
 )
 
-qt_internal_add_custom_brush_shaders(CanvasPainter "qcshaders_aass"
+qt_internal_add_custom_canvas_shaders(CanvasPainter "qcshaders_aass"
     PREFIX
         "/qcshaders"
     FILES
@@ -178,7 +202,7 @@ qt_internal_add_custom_brush_shaders(CanvasPainter "qcshaders_aass"
         STENCIL_STROKES
 )
 
-qt_internal_add_custom_brush_shaders(CanvasPainter "qcshaders_aasst"
+qt_internal_add_custom_canvas_shaders(CanvasPainter "qcshaders_aasst"
     PREFIX
         "/qcshaders"
     FILES
@@ -191,7 +215,7 @@ qt_internal_add_custom_brush_shaders(CanvasPainter "qcshaders_aasst"
         TEXT_A
 )
 
-qt_internal_add_custom_brush_shaders(CanvasPainter "qcshaders_aasc"
+qt_internal_add_custom_canvas_shaders(CanvasPainter "qcshaders_aasc"
     PREFIX
         "/qcshaders"
     FILES
@@ -203,7 +227,7 @@ qt_internal_add_custom_brush_shaders(CanvasPainter "qcshaders_aasc"
         SCISSORING
 )
 
-qt_internal_add_custom_brush_shaders(CanvasPainter "qcshaders_aasct"
+qt_internal_add_custom_canvas_shaders(CanvasPainter "qcshaders_aasct"
     PREFIX
         "/qcshaders"
     FILES
@@ -216,7 +240,7 @@ qt_internal_add_custom_brush_shaders(CanvasPainter "qcshaders_aasct"
         TEXT_A
 )
 
-qt_internal_add_custom_brush_shaders(CanvasPainter "qcshaders_aasssc"
+qt_internal_add_custom_canvas_shaders(CanvasPainter "qcshaders_aasssc"
     PREFIX
         "/qcshaders"
     FILES
@@ -229,7 +253,7 @@ qt_internal_add_custom_brush_shaders(CanvasPainter "qcshaders_aasssc"
         STENCIL_STROKES
 )
 
-qt_internal_add_custom_brush_shaders(CanvasPainter "qcshaders_aasssct"
+qt_internal_add_custom_canvas_shaders(CanvasPainter "qcshaders_aasssct"
     PREFIX
         "/qcshaders"
     FILES

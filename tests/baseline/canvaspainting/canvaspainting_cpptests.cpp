@@ -2636,13 +2636,9 @@ void CanvasPainterLancelotCppTests::testTextCustomBrushes()
     painter->setFillStyle(Qt::white);
     painter->fillRect(0, 0, width(), height());
 
-    QCanvasCustomBrush wobbleBrush;
-    wobbleBrush.setVertexShader(":/wobblebrush.vert.qsb");
-    wobbleBrush.setFragmentShader(":/wobblebrush.frag.qsb");
-
-    QCanvasCustomBrush glowBrush;
-    glowBrush.setFragmentShader(":/glowbrush.frag.qsb");
-    glowBrush.setData1(QVector4D(0.0f, 0.0f, 0.0f, 1.0f));
+    QCanvasCustomBrush wobbleBrush(":/wobblebrush.qcb");
+    QCanvasCustomBrush glowBrush(":/glowbrush.qcb");
+    glowBrush.setUniformValue("textColor", QColorConstants::Black);
 
     painter->setTextAlign(QCanvasPainter::TextAlign::Center);
     painter->setTextBaseline(QCanvasPainter::TextBaseline::Middle);
@@ -2979,13 +2975,9 @@ void CanvasPainterLancelotCppTests::testTextDecorationsCustomBrushes()
     // Instead the last color is used. This should be fixed later.
     painter->setFillStyle(Qt::green);
 
-    QCanvasCustomBrush wobbleBrush;
-    wobbleBrush.setVertexShader(":/wobblebrush.vert.qsb");
-    wobbleBrush.setFragmentShader(":/wobblebrush.frag.qsb");
-
-    QCanvasCustomBrush glowBrush;
-    glowBrush.setFragmentShader(":/glowbrush.frag.qsb");
-    glowBrush.setData1(QVector4D(0.0f, 0.0f, 0.0f, 1.0f));
+    QCanvasCustomBrush wobbleBrush(":/wobblebrush.qcb");
+    QCanvasCustomBrush glowBrush(":/glowbrush.qcb");
+    glowBrush.setUniformValue("textColor", QColorConstants::Black);
 
     painter->setTextAlign(QCanvasPainter::TextAlign::Center);
     painter->setTextBaseline(QCanvasPainter::TextBaseline::Middle);
@@ -3780,4 +3772,114 @@ void CanvasPainterLancelotCppTests::testVectorPathStencilClip()
     painter->addPath(path.convertToPainterPath());
     painter->setStrokeStyle(Qt::blue);
     painter->stroke();
+}
+
+// The custom brushes of the shaders/*brush.* files, built into brush files.
+void CanvasPainterLancelotCppTests::testCustomBrushes()
+{
+    painter->setTextAlign(QCanvasPainter::TextAlign::Left);
+    painter->setTextBaseline(QCanvasPainter::TextBaseline::Middle);
+    QFont font;
+    font.setBold(true);
+    font.setPixelSize(56);
+    painter->setFont(font);
+
+    // Stripes in the bounds of the shapes: fills, transformed, stroked and text.
+    QCanvasCustomBrush stripes(":/brushes/stripebrush.qcb");
+    stripes.setUniformValue("color1", QColor(255, 140, 0));
+    stripes.setUniformValue("color2", QColor(110, 40, 160));
+    stripes.setUniformValue("stripes", 6.0f);
+    stripes.setUniformValue("angle", 0.7f);
+    painter->setFillStyle(stripes);
+    painter->setStrokeStyle(stripes);
+    painter->fillRect(30, 30, 160, 160);
+    painter->save();
+    painter->translate(310, 110);
+    painter->rotate(0.3f);
+    painter->beginPath();
+    painter->roundRect(-80, -60, 160, 120, 20);
+    painter->fill();
+    painter->restore();
+    painter->setLineWidth(18);
+    painter->setLineCap(QCanvasPainter::LineCap::Round);
+    painter->beginPath();
+    painter->moveTo(440, 60);
+    painter->bezierCurveTo(560, 0, 480, 200, 590, 170);
+    painter->stroke();
+    painter->fillText("Ab", 640, 110);
+
+    // Rings of a palette texture over a repeated tile, with the defaults of
+    // the brush file and with other values. The tile follows the transform.
+    QCanvasCustomBrush textures(":/brushes/texturebrush.qcb");
+    const auto flags = QCanvasPainter::ImageFlag::Repeat;
+    textures.setTexture("tile", painter->addImage(QImage(":/images/pattern1.png"), flags));
+    textures.setTexture("palette", painter->addImage(QImage(":/images/ramp.png")));
+    painter->setFillStyle(textures);
+    painter->beginPath();
+    painter->circle(110, 300, 75);
+    painter->fill();
+    QCanvasCustomBrush tinted = textures;
+    tinted.setUniformValue("tint", QColor(255, 200, 200));
+    tinted.setUniformValue("rings", 5.0);
+    tinted.setUniformValue("center", QPointF(0.2, 0.3));
+    tinted.setUniformValue("tileSize", 16.0);
+    painter->setFillStyle(tinted);
+    painter->fillRect(220, 225, 160, 150);
+    painter->save();
+    painter->translate(420, 225);
+    painter->scale(2, 1);
+    painter->fillRect(0, 0, 80, 150);
+    painter->restore();
+    QCanvasCustomBrush rings = textures;
+    rings.setUniformValue("showTile", false);
+    painter->setFillStyle(rings);
+    painter->fillText("Ring", 600, 300);
+
+    // Colors of the canvas positions, continuous across the shapes, with a
+    // fixed animation time, global alpha and a clip
+    QCanvasCustomBrush canvas(":/brushes/canvasbrush.qcb");
+    canvas.setAnimationTime(1.5);
+    painter->setFillStyle(canvas);
+    painter->fillRect(30, 410, 160, 160);
+    painter->beginPath();
+    painter->circle(290, 490, 80);
+    painter->fill();
+    painter->save();
+    painter->setGlobalAlpha(0.5f);
+    painter->fillRect(390, 410, 160, 160);
+    painter->restore();
+    painter->save();
+    painter->setClipRect(580, 440, 190, 100);
+    painter->beginPath();
+    painter->circle(675, 490, 80);
+    painter->fill();
+    painter->restore();
+
+    // Waves of the vertices of strokes and text, with the amplitude shared
+    // by the vertex and fragment shaders
+    QCanvasCustomBrush waves(":/brushes/wavebrush.qcb");
+    waves.setUniformValue("amplitude", 10.0);
+    painter->setFillStyle(waves);
+    painter->setStrokeStyle(waves);
+    painter->setLineWidth(50);
+    painter->setLineCap(QCanvasPainter::LineCap::Butt);
+    painter->beginPath();
+    painter->moveTo(30, 640);
+    for (int x = 40; x <= 380; x += 10)
+        painter->lineTo(x, 640);
+    painter->stroke();
+    painter->setLineWidth(8);
+    painter->setLineCap(QCanvasPainter::LineCap::Round);
+    painter->beginPath();
+    painter->moveTo(30, 720);
+    for (int x = 40; x <= 380; x += 10)
+        painter->lineTo(x, 720);
+    painter->stroke();
+    painter->fillText("Waves", 420, 640);
+
+    // A brush that draws outside the glyphs
+    QCanvasCustomBrush glow(":/glowbrush.qcb");
+    glow.setUniformValue("textColor", QColor(20, 20, 120));
+    painter->setFillStyle(glow);
+    painter->fillText("Glow", 420, 730);
 }

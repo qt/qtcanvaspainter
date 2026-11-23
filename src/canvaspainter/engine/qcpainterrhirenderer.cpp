@@ -14,11 +14,12 @@
 #include "qcanvaspainter_p.h"
 #include "qcanvascustombrush.h"
 #include "qcanvascustombrush_p.h"
-#include "qcanvasbrushprogram_p.h"
+#include "qcanvasshaderprogram_p.h"
 #include "qcanvaspath_p.h"
 #include "qcanvasoffscreencanvas_p.h"
 
 #include <math.h>
+#include <mutex>
 #include <numeric>
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,10 +54,12 @@ using namespace Qt::Literals::StringLiterals;
 #define QCPAINTER_INITIAL_TOTAL_TEXTURES_SIZE 16
 #endif
 
-// must match vertUBuf in qcpainter.vert
+// must match vertUBuf in qcpainter.vert and qcCustomVertexV1 in customvert.glsl
 constexpr int VERT_UNIFORM_BUFFER_COMMON_REGION_SIZE = 96;
 
 constexpr int FILL_QUAD_VERTEX_COUNT = 4;
+// The frames after which unused custom shader programs are released
+constexpr quint64 QC_PROGRAM_IDLE_FRAMES = 60;
 
 // Note: Values need to match with the 'type' in shader code.
 enum QCRHIShaderType {
@@ -117,8 +120,11 @@ struct QCRHICall {
     QCRHIBlend blendFunc;
     QRhiShaderResourceBindings *srb[2];
     QRhiGraphicsPipeline *ps[4];
-    // Custom brush, kept alive until the call slot is reused
-    std::shared_ptr<const QCanvasBrushProgram> program;
+    // Custom brush, and the index of its textures and user uniforms in
+    // QCRHIContext::customCalls + 1 (0 = none). Those are not stored here, as
+    // allocCall() resets the whole call.
+    std::shared_ptr<const QCanvasShaderProgram> program;
+    int customPlusOne;
     quint64 pathGroupEntryId;
     int pathGroup = -1; // non-zero default
     QCanvasPainter::FillRule fillRule;
@@ -127,6 +133,12 @@ struct QCRHICall {
     uint textTriangleOffsetBakedInToIndices : 1;
     // A cached path under a mirroring transform, see QCRHIPipelineState
     uint mirrored : 1;
+};
+
+// The data of a call with a custom brush
+struct QCRHICustomCall {
+    int userUniformBufferOffset = 0;
+    int userTextures[QCanvasShaderProgram::MaxUserTextures] = {};
 };
 
 struct QCRHIPath {
@@ -183,6 +195,17 @@ inline bool operator==(const QCRHISamplerDesc &a, const QCRHISamplerDesc &b) noe
     return a.hTiling == b.hTiling && a.vTiling == b.vTiling && a.zTiling == b.zTiling
            && a.minFilter == b.minFilter && a.magFilter == b.magFilter
            && a.mipmap == b.mipmap;
+}
+
+// The x and y axes and the origin of an affine transform
+static void transformToAxes(const QTransform &t, float *axes, float *origin) noexcept
+{
+    axes[0] = t.m11();
+    axes[1] = t.m12();
+    axes[2] = t.m21();
+    axes[3] = t.m22();
+    origin[0] = t.dx();
+    origin[1] = t.dy();
 }
 
 static void transformToMat3x4(const QTransform &t, float* m3) noexcept
@@ -270,7 +293,8 @@ inline size_t qHash(const QCRHIPipelineState &s, size_t seed) noexcept
            ^ (s.stencilTestEnable << 3)
            ^ (s.usesStencilRef << 4)
            ^ (s.targetBlend.enable << 5)
-           ^ (s.mirrored << 6);
+           ^ (s.mirrored << 6)
+           ^ qHash(s.customProgramId);
 }
 
 struct QCRHIPipelineStateKey
@@ -323,10 +347,25 @@ inline size_t qHash(const QCRHIPipelineStateKey &k, size_t seed) noexcept
 // can be different. The image flags (which defines the QRhiSampler) are
 // static once an image id is created, so a simple general + font
 // image id pair -> srb mapping is possible.
+// Custom brushes add their own uniform block and textures, so those are
+// keyed also by the program and the brush texture ids.
 struct QCRHISrbKey {
     int passId;
     int imageId;
     int fontId;
+    quint32 programId = 0;
+    int userTextures[QCanvasShaderProgram::MaxUserTextures] = {};
+
+    bool usesTexture(int id) const noexcept
+    {
+        if (imageId == id || fontId == id)
+            return true;
+        for (int t : userTextures) {
+            if (t == id)
+                return true;
+        }
+        return false;
+    }
 };
 
 inline size_t qHash(const QCRHISrbKey &k, size_t seed) noexcept
@@ -335,6 +374,12 @@ inline size_t qHash(const QCRHISrbKey &k, size_t seed) noexcept
     seed = hash(seed, k.passId);
     seed = hash(seed, k.imageId);
     seed = hash(seed, k.fontId);
+    // The calls without a custom brush don't pay for its textures
+    if (k.programId) {
+        seed = hash(seed, k.programId);
+        for (int t : k.userTextures)
+            seed = hash(seed, t);
+    }
     return seed;
 }
 
@@ -342,7 +387,11 @@ inline bool operator==(const QCRHISrbKey &lhs, const QCRHISrbKey &rhs) noexcept
 {
     return lhs.passId == rhs.passId
            && lhs.imageId == rhs.imageId
-           && lhs.fontId == rhs.fontId;
+           && lhs.fontId == rhs.fontId
+           && lhs.programId == rhs.programId
+           && (!lhs.programId
+               || std::equal(std::begin(lhs.userTextures), std::end(lhs.userTextures),
+                             std::begin(rhs.userTextures)));
 }
 
 inline bool operator!=(const QCRHISrbKey &lhs, const QCRHISrbKey &rhs) noexcept
@@ -374,7 +423,8 @@ struct QCRHIShaders
         fsAASSSC = getShader(QLatin1String(":/qcshaders/qcpainter_aa_ss_sc.frag.qsb"));
         fsAASSSCT = getShader(QLatin1String(":/qcshaders/qcpainter_aa_ss_sct.frag.qsb"));
 
-        if (!vs.isValid() || !vsCustomMat.isValid() || !fsTA.isValid()  || !fs.isValid() || !fsAA.isValid() || !fsAAT.isValid() || !fsSC.isValid() ||
+        if (!vs.isValid() || !vsCustomMat.isValid() ||
+            !fsTA.isValid()  || !fs.isValid() || !fsAA.isValid() || !fsAAT.isValid() || !fsSC.isValid() ||
             !fsSCT.isValid() || !fsAASS.isValid() || !fsAASST.isValid() || !fsAASC.isValid() || !fsAASCT.isValid() ||
             !fsAASSSC.isValid() || !fsAASSSCT.isValid()) {
             qFatal("Failed to load shaders!");
@@ -391,6 +441,22 @@ struct QCRHIShaders
 
     QShader vs;
     QShader vsCustomMat;
+    // The vertex shaders of custom brushes without one, forwarding the
+    // clipping position to the custom fragment shaders. Loaded when first
+    // needed, as most applications don't need them.
+    const QShader &customBrushVs(bool customMatrix)
+    {
+        std::call_once(customBrushOnce, [this] {
+            vsCustomBrush = getShader(QLatin1String(":/qcshaders/qcpainter_custombrush.vert.qsb"));
+            vsCustomBrushCustomMat = getShader(QLatin1String(":/qcshaders/qcpainter_custombrush_custommat.vert.qsb"));
+            if (!vsCustomBrush.isValid() || !vsCustomBrushCustomMat.isValid())
+                qFatal("Failed to load shaders!");
+        });
+        return customMatrix ? vsCustomBrushCustomMat : vsCustomBrush;
+    }
+    std::once_flag customBrushOnce;
+    QShader vsCustomBrush;
+    QShader vsCustomBrushCustomMat;
     QShader fs;
     QShader fsTA; // For APIs where the text glyph texture is generated using single Alpha insteand of single red
     QShader fsAA; // EDGE_AA enabled
@@ -436,6 +502,7 @@ struct QCRhiCachedPathFillData
     int stripCount = 0;
     int stripTriangleCount = 0;
     quint64 lastUsedFrame = 0; // see QCRHIContext::frameCount
+    QRectF bounds; // for custom brushes
     quint64 entryId;
     int indexCount;
     bool isConvex;
@@ -449,6 +516,7 @@ struct QCRhiCachedPathStrokeData
     int stripCount = 0; // the strips of the paths, at the start of verts
     int stripTriangleCount = 0;
     quint64 lastUsedFrame = 0; // see QCRHIContext::frameCount
+    QRectF bounds; // for custom brushes
     quint64 entryId;
 };
 
@@ -554,6 +622,7 @@ struct QCRHIContext
 
     float viewRect[4] = {};
     int oneCommonUniformBufferSize = 0;
+    int oneCustomCommonUniformBufferSize = 0;
     int oneVertUniformBufferSize = 0;
     int vertUniformBufferCommonRegionAlignedSize = 0;
     QCPainterRhiRenderer::RenderFlags flags = QCPainterRhiRenderer::Antialiasing |
@@ -598,6 +667,12 @@ struct QCRHIContext
 #endif
     QRhiResourceUpdateBatch *resourceUpdates = nullptr;
     QHash<QCRHISrbKey, QRhiShaderResourceBindings *> srbs;
+    // The custom shader programs in use, by id, see releaseIdlePrograms()
+    struct CustomProgram {
+        std::shared_ptr<const QCanvasShaderProgram> program;
+        quint64 lastUsedFrame = 0;
+    };
+    QHash<quint32, CustomProgram> customPrograms;
 
     // Timestamp of the frame being prepared, for custom brush animations.
     qint64 frameTimeNs = 0;
@@ -606,12 +681,13 @@ struct QCRHIContext
     uint32_t textVertexOffset = 0;
     uint32_t textIndexOffset = 0;
     bool stencilRefSet = false;
+    QVector<QCRHICustomCall> customCalls; // see QCRHICall::customPlusOne
 };
 
 QRhiGraphicsPipeline *QCPainterRhiRenderer::pipeline(const QCRHIPipelineStateKey &key,
                                                      QRhiRenderPassDescriptor *rpDesc,
                                                      QRhiShaderResourceBindings *srb,
-                                                     const QCanvasBrushProgram *program)
+                                                     const QCanvasShaderProgram *program)
 {
     // Return pipeline if it already exists.
     auto it = rhiCtx->pipelines.constFind(key);
@@ -629,6 +705,8 @@ QRhiGraphicsPipeline *QCPainterRhiRenderer::pipeline(const QCRHIPipelineStateKey
     Q_ASSERT(!key.state.customProgramId || (program && program->id() == key.state.customProgramId));
     if (program && program->vertexShader().isValid()) {
         vs = &program->vertexShader();
+    } else if (program) {
+        vs = &shaders->customBrushVs(key.state.renderFlags & RenderFlag::CustomMatrix);
     } else {
         if (key.state.renderFlags & RenderFlag::CustomMatrix)
             vs = &shaders->vsCustomMat;
@@ -636,7 +714,12 @@ QRhiGraphicsPipeline *QCPainterRhiRenderer::pipeline(const QCRHIPipelineStateKey
             vs = &shaders->vs;
     }
 
-    if (program && program->fragmentShader().isValid()) {
+    // Stencil-only passes use the built-in fragment shader, unless there is a
+    // custom vertex shader, whose uniform block at binding 1 differs
+    const bool writesColor = key.state.targetBlend.colorWrite != QRhiGraphicsPipeline::ColorMask();
+    const bool customFragment = program && program->fragmentShader().isValid()
+            && (writesColor || program->vertexShader().isValid());
+    if (customFragment) {
         // Use custom brush shader
         fs = &program->fragmentShader();
     } else {
@@ -677,7 +760,10 @@ QRhiGraphicsPipeline *QCPainterRhiRenderer::pipeline(const QCRHIPipelineStateKey
     ps->setFlags(flags);
 
     ps->setTopology(key.state.topology);
-    ps->setCullMode(key.state.cullMode);
+    // A custom vertex shader can mirror the shape, which flips the winding of
+    // all its triangles. They would all be culled as back faces.
+    const bool customVertex = program && program->vertexShader().isValid();
+    ps->setCullMode(customVertex ? QRhiGraphicsPipeline::None : key.state.cullMode);
     ps->setFrontFace(key.state.mirrored ? QRhiGraphicsPipeline::CW : QRhiGraphicsPipeline::CCW);
 
     ps->setTargetBlends({ key.state.targetBlend });
@@ -799,7 +885,8 @@ static QCRHISamplerDesc samplerDescForTexture(const QCRHITexture *tex)
     return desc;
 }
 
-QRhiShaderResourceBindings *QCPainterRhiRenderer::createSrb(int brushImage, int fontImage)
+QRhiShaderResourceBindings *QCPainterRhiRenderer::createSrb(int brushImage, int fontImage,
+                                                            const QCRHICall *customCall)
 {
     QCRHITexture* tex = nullptr;
     QCRHITexture* fontTex = nullptr;
@@ -820,17 +907,43 @@ QRhiShaderResourceBindings *QCPainterRhiRenderer::createSrb(int brushImage, int 
 
     QRhiShaderResourceBindings *srb = rhiCtx->rhi->newShaderResourceBindings();
     QCRHIContext::PerPassData *ppd = rhiCtx->currentPerPassData();
-    srb->setBindings({
+    // The common bindings, the user uniform block, and the user textures
+    constexpr int MaxBindings = 7 + QCanvasShaderProgram::MaxUserTextures;
+    QVarLengthArray<QRhiShaderResourceBinding, MaxBindings> bindings = {
         QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage, ppd->uniformBuffer,
             0, VERT_UNIFORM_BUFFER_COMMON_REGION_SIZE),
         QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(
             1, QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage,
-            ppd->uniformBuffer, sizeof(QCRHICommonUniforms)),
+            ppd->uniformBuffer, customCall && customCall->program
+                    ? sizeof(QCanvasCustomBrushPrivate::CommonUniforms)
+                    : sizeof(QCRHICommonUniforms)),
         QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(4, QRhiShaderResourceBinding::VertexStage,
             ppd->uniformBuffer, sizeof(QCRHIVertUniforms)),
         QRhiShaderResourceBinding::sampledTexture(2, QRhiShaderResourceBinding::FragmentStage, tex->tex, sampler(samplerDescForTexture(tex))),
         QRhiShaderResourceBinding::sampledTexture(3, QRhiShaderResourceBinding::FragmentStage, fontTex->tex, sampler(samplerDescForTexture(fontTex))),
-    });
+    };
+
+    // Custom brush uniform block and textures
+    if (customCall && customCall->program) {
+        const QCanvasShaderProgram *program = customCall->program.get();
+        const auto stages = QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage;
+        if (program->userUniformBlockSize() > 0) {
+            bindings.append(QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(
+                QCanvasShaderProgram::UserUniformBinding, stages,
+                ppd->uniformBuffer, program->userUniformBlockSize()));
+        }
+        for (const QCanvasShaderProgram::Texture &t : program->textures()) {
+            const int id = rhiCtx->customCalls.at(customCall->customPlusOne - 1).userTextures[t.index];
+            QCRHITexture *userTex = id != 0 ? findTexture(id) : nullptr;
+            if (!userTex || !userTex->tex)
+                userTex = findTexture(rhiCtx->dummyTex);
+            bindings.append(QRhiShaderResourceBinding::sampledTexture(
+                QCanvasShaderProgram::FirstUserTextureBinding + t.index, stages,
+                userTex->tex, sampler(samplerDescForTexture(userTex))));
+        }
+    }
+
+    srb->setBindings(bindings.cbegin(), bindings.cend());
     if (!srb->create()) {
         qWarning("Failed to create resource bindings");
         delete srb;
@@ -864,14 +977,17 @@ bool QCPainterRhiRenderer::renderCreate()
 
     // The Dynamic, host-visible buffers in PerPassData stay not created until endPrepare.
 
-    // Make sure that standard and custom brush structs match..
-    Q_ASSERT(sizeof(QCRHICommonUniforms) == sizeof(QCanvasCustomBrushPrivate::CommonUniforms));
-    Q_ASSERT(rhiCtx->rhi->ubufAligned(sizeof(QCRHICommonUniforms))
-             == rhiCtx->rhi->ubufAligned(sizeof(QCanvasCustomBrushPrivate::CommonUniforms)));
-
-    // ..so we can use either of them as the oneCommonUniformBufferSize
-    // and insert them into commonUniforms.
+    // The custom brush uniforms start like the standard ones and are larger,
+    // so the calls with custom brushes have larger slots.
+    static_assert(sizeof(QCRHICommonUniforms) <= sizeof(QCanvasCustomBrushPrivate::CommonUniforms));
+    using CustomUniforms = QCanvasCustomBrushPrivate::CommonUniforms;
+    static_assert(offsetof(QCRHICommonUniforms, alphaMult) == offsetof(CustomUniforms, alphaMult));
+    static_assert(offsetof(QCRHICommonUniforms, colorEffects) == offsetof(CustomUniforms, colorEffects));
+    static_assert(offsetof(QCRHICommonUniforms, globalAlpha) == offsetof(CustomUniforms, globalAlpha));
+    static_assert(offsetof(QCRHICommonUniforms, unusedInt) == offsetof(CustomUniforms, unusedInt));
     rhiCtx->oneCommonUniformBufferSize = rhiCtx->rhi->ubufAligned(sizeof(QCRHICommonUniforms));
+    rhiCtx->oneCustomCommonUniformBufferSize = rhiCtx->rhi->ubufAligned(
+            sizeof(QCanvasCustomBrushPrivate::CommonUniforms));
     rhiCtx->oneVertUniformBufferSize = rhiCtx->rhi->ubufAligned(sizeof(QCRHIVertUniforms));
     rhiCtx->vertUniformBufferCommonRegionAlignedSize = rhiCtx->rhi->ubufAligned(VERT_UNIFORM_BUFFER_COMMON_REGION_SIZE);
 
@@ -1010,7 +1126,7 @@ bool QCPainterRhiRenderer::renderDeleteTexture(int image)
         if (tex->id == image) {
             auto &srbHash = rhiCtx->srbs;
             for (auto it = srbHash.begin(); it != srbHash.end(); ) {
-                if (it.key().imageId == image || it.key().fontId == image) {
+                if (it.key().usesTexture(image)) {
                     if (*it)
                         (*it)->deleteLater();
                     it = srbHash.erase(it);
@@ -1238,9 +1354,16 @@ int QCPainterRhiRenderer::allocIndices(int count)
     return ret;
 }
 
-int QCPainterRhiRenderer::allocCommonUniforms(int count)
+// The size of each common uniform slot of call
+int QCPainterRhiRenderer::commonUniformSlotSize(const QCRHICall *call) const
 {
-    const int structSize = rhiCtx->oneCommonUniformBufferSize;
+    return call->program ? rhiCtx->oneCustomCommonUniformBufferSize
+                         : rhiCtx->oneCommonUniformBufferSize;
+}
+
+int QCPainterRhiRenderer::allocCommonUniforms(const QCRHICall *call, int count)
+{
+    const int structSize = commonUniformSlotSize(call);
     if ((rhiCtx->commonUniformsCount + (count * structSize)) > rhiCtx->commonUniforms.size()) {
         // Overallocate as suitable
         const int newSize = (rhiCtx->commonUniformsCount + count * structSize) + rhiCtx->commonUniforms.size() * 0.5;
@@ -1249,6 +1372,114 @@ int QCPainterRhiRenderer::allocCommonUniforms(int count)
     int ret = rhiCtx->commonUniformsCount;
     rhiCtx->commonUniformsCount += count * structSize;
     return ret;
+}
+
+// Allocates and copies the user uniform block of a custom brush to the
+// common uniforms data. Keeps the following allocations aligned.
+int QCPainterRhiRenderer::allocUserUniforms(const char *data, int size)
+{
+    const int alignedSize = rhiCtx->rhi->ubufAligned(size);
+    if (rhiCtx->commonUniformsCount + alignedSize > rhiCtx->commonUniforms.size()) {
+        // Overallocate as suitable
+        const int newSize = (rhiCtx->commonUniformsCount + alignedSize) + rhiCtx->commonUniforms.size() * 0.5;
+        rhiCtx->commonUniforms.resize(newSize);
+    }
+    const int ret = rhiCtx->commonUniformsCount;
+    memcpy(&rhiCtx->commonUniforms[ret], data, size);
+    rhiCtx->commonUniformsCount += alignedSize;
+    return ret;
+}
+
+// Sets up the custom brush of the call: shaders, textures, and the user
+// uniforms. Returns false when the brush cannot be drawn.
+bool QCPainterRhiRenderer::setupCustomCall(QCRHICall *call, const QCanvasCustomBrushPrivate *privBrush)
+{
+    if (!privBrush->isValid())
+        return false;
+    call->program = privBrush->program;
+    QCRHICustomCall &custom = rhiCtx->customCalls.emplace_back();
+    call->customPlusOne = int(rhiCtx->customCalls.size());
+    for (int i = 0; i < QCanvasShaderProgram::MaxUserTextures; ++i)
+        custom.userTextures[i] = privBrush->textures[i].id();
+    const int userBlockSize = privBrush->program->userUniformBlockSize();
+    if (userBlockSize > 0) {
+        Q_ASSERT(privBrush->uniformData.size() == userBlockSize);
+        custom.userUniformBufferOffset = allocUserUniforms(privBrush->uniformData.constData(), userBlockSize);
+    }
+    return true;
+}
+
+// Whether the fill of a non-convex shape covers the triangles of the shape
+// instead of its bounds. A custom vertex shader can move the triangles outside
+// the bounds, and the fill has to clear the stencil everywhere they wrote it.
+static bool fillCoversShapes(const QCRHICall *call)
+{
+    return call->program && call->program->vertexShader().isValid();
+}
+
+// Returns true when the custom brush can be drawn, warning when not
+static bool isDrawable(const QCanvasCustomBrushPrivate *privBrush)
+{
+    if (privBrush->isValid())
+        return true;
+    if (privBrush->program)
+        privBrush->program->warnNotDrawn();
+    return false;
+}
+
+static QCanvasCustomBrushPrivate *customBrushPrivate(const QCanvasBrush &brush)
+{
+    if (brush.type() != QCanvasBrush::BrushType::Custom)
+        return nullptr;
+    return static_cast<QCanvasCustomBrushPrivate *>(QCanvasBrushPrivate::get(brush));
+}
+
+// Returns the bounds of the points in the user space, mapped with toLocal,
+// the inverse of the transform of the painter.
+template <typename V>
+static QRectF localBounds(const V *v, qsizetype n, const QTransform &toLocal, float margin = 0.0f)
+{
+    if (n <= 0)
+        return {};
+    if (toLocal.type() <= QTransform::TxScale) {
+        // The bounds map to the bounds
+        float x0 = v[0].x, y0 = v[0].y, x1 = x0, y1 = y0;
+        for (qsizetype i = 1; i < n; ++i) {
+            x0 = std::min(x0, v[i].x);
+            y0 = std::min(y0, v[i].y);
+            x1 = std::max(x1, v[i].x);
+            y1 = std::max(y1, v[i].y);
+        }
+        return toLocal.mapRect(QRectF(x0, y0, x1 - x0, y1 - y0))
+                .adjusted(-margin, -margin, margin, margin);
+    }
+    qreal x0 = qInf(), y0 = qInf(), x1 = -qInf(), y1 = -qInf();
+    for (qsizetype i = 0; i < n; ++i) {
+        const QPointF p = toLocal.map(QPointF(v[i].x, v[i].y));
+        x0 = std::min(x0, p.x());
+        y0 = std::min(y0, p.y());
+        x1 = std::max(x1, p.x());
+        y1 = std::max(y1, p.y());
+    }
+    return QRectF(QPointF(x0 - margin, y0 - margin), QPointF(x1 + margin, y1 + margin));
+}
+
+// Returns half of strokeWidth, given in device pixels, in the user space.
+// The bounds of strokes are the bounds of their points grown by it, so they
+// are the same whether the path is cached, transformed, or neither.
+static float localHalfWidth(float strokeWidth, const QTransform &transform)
+{
+    const float scale = getAverageScale(transform);
+    return scale > 0.0f ? strokeWidth * 0.5f / scale : 0.0f;
+}
+
+// Converts the engine bounds (minX, minY, maxX, maxY) into a rectangle.
+static QRectF boundsRect(const QRectF &engineBounds, float margin = 0.0f)
+{
+    if (engineBounds.x() > engineBounds.width())
+        return QRectF();
+    return QRectF(QPointF(engineBounds.x() - margin, engineBounds.y() - margin),
+                  QPointF(engineBounds.width() + margin, engineBounds.height() + margin));
 }
 
 // Returns pointer to uniforms at i as QCRHICommonUniforms
@@ -1422,28 +1653,38 @@ void QCPainterRhiRenderer::preparePaint(QCRHICommonUniforms *frag, const QCPaint
     }
 }
 
-// Prepare custom fragment shader uniforms according to brush & clip.
+// Prepare custom brush uniforms according to brush, clip, and the drawn shape.
 void QCPainterRhiRenderer::prepareCustomPaint(QCanvasCustomBrushPrivate::CommonUniforms *frag, const QCPaint &paint,
-                                              QCanvasCustomBrushPrivate *privBrush, const QCState &state,
+                                              const QCanvasCustomBrushPrivate *privBrush, const QCState &state,
                                               float width, float aa, float strokeThr,
                                               float fontAlphaMin, float fontAlphaMax,
+                                              const QCRhiCustomPaintInfo &info,
                                               const QTransform *pointTransform)
 {
-    Q_UNUSED(paint);
     memset((void*)frag, 0, sizeof(*frag));
-
-    // Apply custom data
-    frag->data[0] = privBrush->data[0];
-    frag->data[1] = privBrush->data[1];
-    frag->data[2] = privBrush->data[2];
-    frag->data[3] = privBrush->data[3];
 
     frag->globalAlpha = paint.alpha;
     frag->fontAlphaMin = fontAlphaMin;
     frag->fontAlphaMax = fontAlphaMax;
 
     // The brush clock advances once per frame timestamp
-    frag->iTime = privBrush->currentTime(rhiCtx->frameTimeNs);
+    frag->time = privBrush->time(rhiCtx->frameTimeNs);
+    if (privBrush->animationRunning)
+        m_drawnRunningAnimation = true;
+    frag->drawType = info.drawType;
+    frag->strokeWidth = info.strokeWidth;
+    frag->bounds[0] = info.bounds.x();
+    frag->bounds[1] = info.bounds.y();
+    frag->bounds[2] = info.bounds.width();
+    frag->bounds[3] = info.bounds.height();
+    frag->dpr = rhiCtx->dpr;
+    frag->canvasSize[0] = rhiCtx->viewRect[2];
+    frag->canvasSize[1] = rhiCtx->viewRect[3];
+    // The vertices of cached paths are in the user space, and the vertex
+    // shader transforms them. The others are transformed already.
+    transformToAxes(pointTransform ? QTransform() : info.toLocal, frag->localAxes, frag->origins);
+    transformToAxes(pointTransform ? *pointTransform : QTransform(), frag->canvasAxes,
+                    frag->origins + 2);
 
     const bool isTextRed = rhiCtx->rhi->isFeatureSupported(QRhi::RedOrAlpha8IsRed);
     frag->alphaIsRed = isTextRed;
@@ -1453,7 +1694,7 @@ void QCPainterRhiRenderer::prepareCustomPaint(QCanvasCustomBrushPrivate::CommonU
     aa = std::max(aa, 0.01f);
     width = std::max(width, 0.01f);
 
-    // Custom brush always contains clipping uniforms?
+    // Custom brushes always evaluate qc_clipMask(), see main() in customfrag.glsl
     setScissorUniforms(frag, state.clip, aa, pointTransform);
 
     frag->alphaMult = (width * 0.5f + aa * 0.5f) / aa;
@@ -1551,7 +1792,7 @@ void QCPainterRhiRenderer::renderStencil(const QCState &state, const QList<QRect
     setVert(&quad[i + 4], rect.right(), rect.y());
     setVert(&quad[i + 5], rect.x(), rect.bottom());
 
-    call->commonUniformBufferOffset = allocCommonUniforms(2);
+    call->commonUniformBufferOffset = allocCommonUniforms(call, 2);
     QCRHICommonUniforms* frag = uniformPtr(call->commonUniformBufferOffset);
     memset((void*)frag, 0, sizeof(*frag));
     frag->strokeThr = -1.0f;
@@ -1642,7 +1883,7 @@ void QCPainterRhiRenderer::renderStencil(const QCState &state, const QVectorPath
     setVert(&quad[i + 4], rect.right(), rect.y());
     setVert(&quad[i + 5], rect.x(), rect.bottom());
 
-    call->commonUniformBufferOffset = allocCommonUniforms(2);
+    call->commonUniformBufferOffset = allocCommonUniforms(call, 2);
     QCRHICommonUniforms* frag = uniformPtr(call->commonUniformBufferOffset);
     memset((void*)frag, 0, sizeof(*frag));
     frag->strokeThr = -1.0f;
@@ -1658,7 +1899,6 @@ void QCPainterRhiRenderer::clearStencil(const QCState &state)
     // emulate clear by rendering quad
     // if (!isFeatureSupported(QRhi::ClearStencil)) {
     QRectF viewRect{rhiCtx->viewRect[0], rhiCtx->viewRect[1], rhiCtx->viewRect[2], rhiCtx->viewRect[3]};
-
 
     QCRHICall *call = allocCall();
 
@@ -1683,7 +1923,7 @@ void QCPainterRhiRenderer::clearStencil(const QCState &state)
     setVert(&quad[4], rect.right(), rect.y());
     setVert(&quad[5], rect.x(), rect.bottom());
 
-    call->commonUniformBufferOffset = allocCommonUniforms(2);
+    call->commonUniformBufferOffset = allocCommonUniforms(call, 2);
     QCRHICommonUniforms* frag = uniformPtr(call->commonUniformBufferOffset);
     memset((void*)frag, 0, sizeof(*frag));
     frag->strokeThr = -1.0f;
@@ -1699,6 +1939,10 @@ void QCPainterRhiRenderer::renderFill(const QCPaint &paint, const QCState &state
     // The points of cached paths are not transformed, the vertex shader does it
     const QTransform *pointTransform = cachedPathInfo ? &cachedPathInfo->pathTransform : nullptr;
 
+    const QCanvasCustomBrushPrivate *customPriv = customBrushPrivate(state.customFill);
+    if (customPriv && !isDrawable(customPriv))
+        return;
+
     QCRHICall *call = allocCall();
     auto &ctx = m_e->ctx;
     const bool aaEnabled = testFlag(QCPainterRhiRenderer::Antialiasing) && state.antialias > 0;
@@ -1709,10 +1953,10 @@ void QCPainterRhiRenderer::renderFill(const QCPaint &paint, const QCState &state
     call->renderFlags = rhiCtx->flags;
     call->renderFlags.setFlag(QCPainterRhiRenderer::Antialiasing, aaEnabled);
 
-    if (state.customFill.type() == QCanvasBrush::BrushType::Custom) {
-        auto *customBrushPriv = static_cast<QCanvasCustomBrushPrivate *>(QCanvasBrushPrivate::get(state.customFill));
-        call->program = customBrushPriv->program;
-    }
+    QCRhiCustomPaintInfo customInfo;
+    customInfo.drawType = QCanvasCustomBrushPrivate::DrawFill;
+    if (customPriv)
+        setupCustomCall(call, customPriv);
     call->triangleCount = FILL_QUAD_VERTEX_COUNT;
     call->image = paint.imageId;
     call->blendFunc = blendCompositeOperation(state.compositeOperation, state.blendEnable);
@@ -1739,6 +1983,12 @@ void QCPainterRhiRenderer::renderFill(const QCPaint &paint, const QCState &state
         // value is exactly where those vertices start.
         vertOffset = transferFillGeom(call, vertsCount, ctx.vertices.constData(), indexCount,
                                       pti.pathsCount, pti.paths.constData());
+        if (customPriv) {
+            customInfo.toLocal = state.transform.inverted();
+            customInfo.bounds = state.transform.isIdentity()
+                    ? boundsRect(bounds)
+                    : localBounds(ctx.points.constData(), ctx.pointsCount, customInfo.toLocal);
+        }
 
     } else if (cachedPathInfo) {
         // Using a pathGroup. The geometry for this is only there in
@@ -1805,6 +2055,7 @@ void QCPainterRhiRenderer::renderFill(const QCPaint &paint, const QCState &state
                                          &cpf->stripTriangleCount);
             vertOffset += cpf->stripCount;
 
+            cpf->bounds = boundsRect(bounds);
             if (!cpf->isConvex) {
                 QCVertex *quad = &cpf->verts[vertOffset];
                 setVert(&quad[0], bounds.width(), bounds.height(), 0.5f, 1.0f);
@@ -1823,6 +2074,7 @@ void QCPainterRhiRenderer::renderFill(const QCPaint &paint, const QCState &state
             call->triangleOffset = cpf->verts.count() - FILL_QUAD_VERTEX_COUNT; // will need to be adjusted by cpg.fillVertexBufferOffsetAdjust[id]
         }
 
+        customInfo.bounds = cpf->bounds;
         call->pathGroup = pti.pathGroup;
         call->pathGroupEntryId = cpf->entryId;
         call->mirrored = state.transform.determinant() < 0.0;
@@ -1832,10 +2084,6 @@ void QCPainterRhiRenderer::renderFill(const QCPaint &paint, const QCState &state
         call->stripCount = cpf->stripCount;
         call->stripTriangleCount = cpf->stripTriangleCount;
     }
-
-    QCanvasCustomBrushPrivate *customPriv = nullptr;
-    if (state.customFill.type() == QCanvasBrush::BrushType::Custom)
-        customPriv = static_cast<QCanvasCustomBrushPrivate *>(QCanvasBrushPrivate::get(state.customFill));
 
     // Setup uniforms for draw calls
     if (call->type == CallFill) {
@@ -1849,29 +2097,37 @@ void QCPainterRhiRenderer::renderFill(const QCPaint &paint, const QCState &state
             setVert(&quad[3], bounds.x(), bounds.y(), 0.5f, 1.0f);
         }
 
-        call->commonUniformBufferOffset = allocCommonUniforms(2);
-        // Simple shader for stencil
-        QCRHICommonUniforms* frag = uniformPtr(call->commonUniformBufferOffset);
-        memset((void*)frag, 0, sizeof(*frag));
-        frag->strokeThr = -1.0f;
-        frag->type = ShaderStencilFill;
-        // Fill shader
+        call->commonUniformBufferOffset = allocCommonUniforms(call, 2);
         if (customPriv) {
-            prepareCustomPaint(customUniformPtr(call->commonUniformBufferOffset + rhiCtx->oneCommonUniformBufferSize),
+            // A custom vertex shader is used also for the stencil pass, so
+            // that it produces the same geometry in both. Without one, the
+            // stencil pass uses the built-in shaders, see pipeline().
+            QCanvasCustomBrushPrivate::CommonUniforms *stencilFrag
+                    = customUniformPtr(call->commonUniformBufferOffset);
+            prepareCustomPaint(stencilFrag, paint, customPriv, state, aa, aa, -1.0f,
+                               -1.0f, -1.0f, customInfo, pointTransform);
+            stencilFrag->type = ShaderStencilFill;
+            prepareCustomPaint(customUniformPtr(call->commonUniformBufferOffset + commonUniformSlotSize(call)),
                                paint, customPriv, state, aa, aa, -1.0f,
-                               -1.0f, -1.0f, pointTransform);
+                               -1.0f, -1.0f, customInfo, pointTransform);
         } else {
-            preparePaint(uniformPtr(call->commonUniformBufferOffset + rhiCtx->oneCommonUniformBufferSize),
+            // Simple shader for stencil
+            QCRHICommonUniforms* frag = uniformPtr(call->commonUniformBufferOffset);
+            memset((void*)frag, 0, sizeof(*frag));
+            frag->strokeThr = -1.0f;
+            frag->type = ShaderStencilFill;
+            // Fill shader
+            preparePaint(uniformPtr(call->commonUniformBufferOffset + commonUniformSlotSize(call)),
                          paint, state, aa, aa, -1.0f, -1.0f, -1.0f, pointTransform);
         }
     } else {
         // CallConvexFill
         // Fill shader
-        call->commonUniformBufferOffset = allocCommonUniforms(1);
+        call->commonUniformBufferOffset = allocCommonUniforms(call, 1);
         if (customPriv) {
             prepareCustomPaint(customUniformPtr(call->commonUniformBufferOffset),
                                paint, customPriv, state, aa, aa, -1.0f,
-                               -1.0f, -1.0f, pointTransform);
+                               -1.0f, -1.0f, customInfo, pointTransform);
         } else {
             preparePaint(uniformPtr(call->commonUniformBufferOffset),
                          paint, state, aa, aa, -1.0f, -1.0f, -1.0f, pointTransform);
@@ -1900,6 +2156,10 @@ void QCPainterRhiRenderer::renderStroke(const QCPaint &paint, const QCState &sta
     // The points of cached paths are not transformed, the vertex shader does it
     const QTransform *pointTransform = cachedPathInfo ? &cachedPathInfo->pathTransform : nullptr;
 
+    const QCanvasCustomBrushPrivate *customStrokePriv = customBrushPrivate(state.customStroke);
+    if (customStrokePriv && !isDrawable(customStrokePriv))
+        return;
+
     QCRHICall *call = allocCall();
     auto &ctx = m_e->ctx;
     const bool aaEnabled = testFlag(QCPainterRhiRenderer::Antialiasing) && state.antialias > 0;
@@ -1908,13 +2168,11 @@ void QCPainterRhiRenderer::renderStroke(const QCPaint &paint, const QCState &sta
     call->renderFlags = rhiCtx->flags;
     call->renderFlags.setFlag(QCPainterRhiRenderer::Antialiasing, aaEnabled);
 
-    QCanvasCustomBrushPrivate *customStrokePriv = nullptr;
-    if (state.customStroke.type() == QCanvasBrush::BrushType::Custom)
-        customStrokePriv = static_cast<QCanvasCustomBrushPrivate *>(QCanvasBrushPrivate::get(state.customStroke));
-
-    if (customStrokePriv) {
-        call->program = customStrokePriv->program;
-    }
+    QCRhiCustomPaintInfo customInfo;
+    customInfo.drawType = QCanvasCustomBrushPrivate::DrawStroke;
+    customInfo.strokeWidth = state.strokeWidth;
+    if (customStrokePriv)
+        setupCustomCall(call, customStrokePriv);
     call->image = paint.imageId;
     call->blendFunc = blendCompositeOperation(state.compositeOperation, state.blendEnable);
     const QRectF clipRect = state.clip.rect;
@@ -1930,6 +2188,14 @@ void QCPainterRhiRenderer::renderStroke(const QCPaint &paint, const QCState &sta
 
         transferStrokeGeom(call, vertsCount, ctx.vertices.constData(),
                            pti.pathsCount, pti.paths.constData());
+        if (customStrokePriv) {
+            customInfo.toLocal = state.transform.inverted();
+            const float margin = localHalfWidth(strokeWidth, state.transform);
+            customInfo.bounds = state.transform.isIdentity()
+                    ? boundsRect(ctx.bounds, margin)
+                    : localBounds(ctx.points.constData(), ctx.pointsCount, customInfo.toLocal,
+                                  margin);
+        }
 
     } else if (cachedPathInfo) {
         // Using a pathGroup. The geometry for this is only there in
@@ -1965,6 +2231,8 @@ void QCPainterRhiRenderer::renderStroke(const QCPaint &paint, const QCState &sta
             cps->verts.resize(vertsCount);
             cpg->cachedVertexDataBytes += cps->verts.size() * sizeof(QCVertex);
 
+            // The bounds are in the units of the points
+            cps->bounds = boundsRect(ctx.bounds, localHalfWidth(strokeWidth, state.transform));
             cpg->totalSubpathCount -= cps->subpathCount;
             cps->subpathCount = pti.updateData->pathsCount;
             cpg->totalSubpathCount += cps->subpathCount;
@@ -1977,6 +2245,7 @@ void QCPainterRhiRenderer::renderStroke(const QCPaint &paint, const QCState &sta
             cpg->strokeBufferNeedsUpdate = true;
         }
 
+        customInfo.bounds = cps->bounds;
         call->pathGroup = pti.pathGroup;
         call->pathGroupEntryId = cps->entryId;
         call->mirrored = state.transform.determinant() < 0.0;
@@ -1986,28 +2255,28 @@ void QCPainterRhiRenderer::renderStroke(const QCPaint &paint, const QCState &sta
     }
 
     if (rhiCtx->flags & QCPainterRhiRenderer::StencilStrokes) {
-        call->commonUniformBufferOffset = allocCommonUniforms(2);
+        call->commonUniformBufferOffset = allocCommonUniforms(call, 2);
         if (customStrokePriv) {
             prepareCustomPaint(customUniformPtr(call->commonUniformBufferOffset),
                                paint, customStrokePriv, state, strokeWidth, aa, -1.0f,
-                               -1.0f, -1.0f, pointTransform);
-            prepareCustomPaint(customUniformPtr(call->commonUniformBufferOffset + rhiCtx->oneCommonUniformBufferSize),
+                               -1.0f, -1.0f, customInfo, pointTransform);
+            prepareCustomPaint(customUniformPtr(call->commonUniformBufferOffset + commonUniformSlotSize(call)),
                                paint, customStrokePriv, state, strokeWidth, aa, 1.0f - 0.5f/255.0f,
-                               -1.0f, -1.0f, pointTransform);
+                               -1.0f, -1.0f, customInfo, pointTransform);
         } else {
             preparePaint(uniformPtr(call->commonUniformBufferOffset),
                          paint, state, strokeWidth, aa, -1.0f,
                          -1.0f, -1.0f, pointTransform);
-            preparePaint(uniformPtr(call->commonUniformBufferOffset + rhiCtx->oneCommonUniformBufferSize),
+            preparePaint(uniformPtr(call->commonUniformBufferOffset + commonUniformSlotSize(call)),
                          paint, state, strokeWidth, aa, 1.0f - 0.5f/255.0f,
                          -1.0f, -1.0f, pointTransform);
         }
     } else {
-        call->commonUniformBufferOffset = allocCommonUniforms(1);
+        call->commonUniformBufferOffset = allocCommonUniforms(call, 1);
         if (customStrokePriv) {
             prepareCustomPaint(customUniformPtr(call->commonUniformBufferOffset),
                                paint, customStrokePriv, state, strokeWidth, aa, -1.0f,
-                               -1.0f, -1.0f, pointTransform);
+                               -1.0f, -1.0f, customInfo, pointTransform);
         } else {
             preparePaint(uniformPtr(call->commonUniformBufferOffset),
                          paint, state, strokeWidth, aa, -1.0f,
@@ -2069,7 +2338,7 @@ void QCPainterRhiRenderer::renderTextFill(
     }
 
     // Fill shader
-    call->commonUniformBufferOffset = allocCommonUniforms(1);
+    call->commonUniformBufferOffset = allocCommonUniforms(call, 1);
     auto frag = uniformPtr(call->commonUniformBufferOffset);
     const float aa = 1.0f;
     if (colorGlyphs) {
@@ -2088,10 +2357,14 @@ void QCPainterRhiRenderer::renderTextFill(
 void QCPainterRhiRenderer::renderTextFillCustom(
         const QCPaint &paint,
         const QCState &state,
-        QCanvasCustomBrushPrivate *customBrushPriv,
+        const QCanvasCustomBrushPrivate *customBrushPriv,
         const QCRhiDistanceFieldGlyphCache::VertexList &verts,
         const QCRhiDistanceFieldGlyphCache::IndexList &indices)
 {
+    Q_ASSERT(customBrushPriv);
+    if (!isDrawable(customBrushPriv))
+        return;
+
     QCRHICall *call = allocCall();
     auto &ctx = m_e->ctx;
 
@@ -2101,9 +2374,7 @@ void QCPainterRhiRenderer::renderTextFillCustom(
     call->renderFlags &= ~RenderFlag::Antialiasing;
     call->image = paint.imageId;
     call->font = ctx.fontId;
-    if (customBrushPriv){
-        call->program = customBrushPriv->program;
-    }
+    setupCustomCall(call, customBrushPriv);
     call->blendFunc = blendCompositeOperation(state.compositeOperation, state.blendEnable);
     const QRectF clipRect = state.clip.rect;
     call->scissor.setScissor(clipRect.x(), clipRect.y(), clipRect.width(), clipRect.height());
@@ -2134,12 +2405,19 @@ void QCPainterRhiRenderer::renderTextFillCustom(
         call->textTriangleOffsetBakedInToIndices = true;
     }
 
+    // Bounds of the glyph quads
+    QCRhiCustomPaintInfo customInfo;
+    customInfo.drawType = QCanvasCustomBrushPrivate::DrawText;
+    // The glyph quads are transformed
+    customInfo.toLocal = state.transform.inverted();
+    customInfo.bounds = localBounds(verts.data(), vertsCount, customInfo.toLocal);
+
     // Fill shader
-    call->commonUniformBufferOffset = allocCommonUniforms(1);
+    call->commonUniformBufferOffset = allocCommonUniforms(call, 1);
     auto frag = customUniformPtr(call->commonUniformBufferOffset);
     const float aa = 1.0f;
     prepareCustomPaint(frag, paint, customBrushPriv, state, 0.1f, aa, -1.0f,
-                       ctx.fontAlphaMin, ctx.fontAlphaMax);
+                       ctx.fontAlphaMin, ctx.fontAlphaMax, customInfo);
 }
 
 #endif
@@ -2151,9 +2429,57 @@ void QCPainterRhiRenderer::beginPrepare(QRhiCommandBuffer *cb,
     rhiCtx->cb = cb;
     rhiCtx->rt = rt;
     rhiCtx->dpr = qFuzzyIsNull(devicePixelRatio) ? rt->devicePixelRatio() : devicePixelRatio;
-    rhiCtx->frameTimeNs = QCanvasCustomBrushClock::nowNs();
+    rhiCtx->frameTimeNs = QCanvasShaderClock::nowNs();
 
     resetForPass();
+}
+
+// Keeps program and its pipelines while it is used. The program cache gives
+// the same program, with the same id, to the brushes created with the same
+// shaders meanwhile, so those reuse the pipelines.
+void QCPainterRhiRenderer::useProgram(const std::shared_ptr<const QCanvasShaderProgram> &program)
+{
+    QCRHIContext::CustomProgram &p = rhiCtx->customPrograms[program->id()];
+    if (!p.program)
+        p.program = program;
+    p.lastUsedFrame = rhiCtx->frameCount;
+}
+
+// Releases the resource bindings and pipelines of the custom shader programs
+// that have not been used for QC_PROGRAM_IDLE_FRAMES frames.
+void QCPainterRhiRenderer::releaseIdlePrograms()
+{
+    if (rhiCtx->customPrograms.isEmpty())
+        return;
+    // The unused call slots would keep their programs alive
+    for (int i = rhiCtx->callsCount; i < rhiCtx->calls.size(); ++i)
+        rhiCtx->calls[i].program.reset();
+    for (auto it = rhiCtx->customPrograms.begin(); it != rhiCtx->customPrograms.end(); ) {
+        if (rhiCtx->frameCount - it->lastUsedFrame <= QC_PROGRAM_IDLE_FRAMES) {
+            ++it;
+            continue;
+        }
+        const quint32 id = it.key();
+        for (auto s = rhiCtx->srbs.begin(); s != rhiCtx->srbs.end(); ) {
+            if (s.key().programId == id) {
+                if (*s)
+                    (*s)->deleteLater();
+                s = rhiCtx->srbs.erase(s);
+            } else {
+                ++s;
+            }
+        }
+        for (auto p = rhiCtx->pipelines.begin(); p != rhiCtx->pipelines.end(); ) {
+            if (p.key().state.customProgramId == id) {
+                if (*p)
+                    (*p)->deleteLater();
+                p = rhiCtx->pipelines.erase(p);
+            } else {
+                ++p;
+            }
+        }
+        it = rhiCtx->customPrograms.erase(it);
+    }
 }
 
 /*
@@ -2223,6 +2549,7 @@ void QCPainterRhiRenderer::beginPrepare(QRhiCommandBuffer *cb,
 void QCPainterRhiRenderer::endPrepare()
 {
     rhiCtx->cb->debugMarkBegin("QCanvasPainter prep"_ba);
+    releaseIdlePrograms();
     if (rhiCtx->callsCount > 0) {
         QRhiResourceUpdateBatch *u = resourceUpdateBatch();
 #ifndef QCPAINTER_DISABLE_TEXT_SUPPORT
@@ -2270,6 +2597,9 @@ void QCPainterRhiRenderer::endPrepare()
             memcpy(p, rhiCtx->viewRect, sizeOfViewRect);
             const qint32 ndcIsYDown = !rhiCtx->rhi->isYUpInNDC();
             memcpy(p + 16, &ndcIsYDown, sizeOfYDown);
+            // qc_useCustomMatrix of custom brush vertex shaders
+            const qint32 useCustomMatrix = m_e->ctx.customMatrixValid;
+            memcpy(p + 20, &useCustomMatrix, sizeof(qint32));
             if (m_e->ctx.customMatrixValid) {
                 // mat4 is 16 aligned, hence the offset is 32, not 20
                 memcpy(p + 32, m_e->ctx.customMatrix.constData(), 64);
@@ -2450,19 +2780,48 @@ void QCPainterRhiRenderer::endPrepare()
         // rpDesc and srbForLayout are the same for all graphics pipelines, so
         // create a base key and use withState() afterwards.
         QRhiRenderPassDescriptor *rpDesc = rhiCtx->rt->renderPassDescriptor();
-        const QCRHIPipelineStateKey baseKey = QCRHIPipelineStateKey::create(basePs, rpDesc, srbForLayout);
+        const QCRHIPipelineStateKey defaultBaseKey = QCRHIPipelineStateKey::create(basePs, rpDesc, srbForLayout);
+
+        // The base key of the latest custom brush layout, made again only
+        // when the srb changes. Only its layout matters, see withState().
+        QCRHIPipelineStateKey customBaseKey;
+        QRhiShaderResourceBindings *customBaseKeySrb = nullptr;
 
         bool stencilClipActive = false;
         for (int i = 0; i < rhiCtx->callsCount; i++) {
 
             QCRHICall *call = &rhiCtx->calls[i];
 
-            const QCRHISrbKey key = { rhiCtx->passId, call->image, call->font };
+            const QCanvasShaderProgram *program = call->program.get();
+
+            QCRHISrbKey key = { rhiCtx->passId, call->image, call->font };
+            if (program) {
+                key.programId = program->id();
+                // Only the textures the program uses, and 0 for those not
+                // found, which use the dummy texture, see createSrb()
+                const QCRHICustomCall &custom = rhiCtx->customCalls.at(call->customPlusOne - 1);
+                for (const QCanvasShaderProgram::Texture &t : program->textures()) {
+                    const int id = custom.userTextures[t.index];
+                    const QCRHITexture *tex = id != 0 ? findTexture(id) : nullptr;
+                    key.userTextures[t.index] = tex && tex->tex ? id : 0;
+                }
+            }
+            if (program)
+                useProgram(call->program);
             QRhiShaderResourceBindings *srbWithCallTexture = rhiCtx->srbs.value(key);
             if (!srbWithCallTexture) {
-                srbWithCallTexture = createSrb(call->image, call->font);
+                srbWithCallTexture = createSrb(call->image, call->font, program ? call : nullptr);
                 rhiCtx->srbs[key] = srbWithCallTexture;
             }
+
+            // Custom brushes have their own resource layout, which all the
+            // pipelines of the call must use.
+            if (program && srbWithCallTexture != customBaseKeySrb) {
+                customBaseKey = QCRHIPipelineStateKey::create(basePs, rpDesc, srbWithCallTexture);
+                customBaseKeySrb = srbWithCallTexture;
+            }
+            const QCRHIPipelineStateKey &baseKey = program ? customBaseKey : defaultBaseKey;
+            QRhiShaderResourceBindings *srbForCallLayout = program ? srbWithCallTexture : srbForLayout;
 
             // Set the blending mode
             basePs.targetBlend.enable = call->blendFunc.enable;
@@ -2488,12 +2847,13 @@ void QCPainterRhiRenderer::endPrepare()
             basePs.renderFlags.setFlag(QCPainterRhiRenderer::CustomMatrix, m_e->ctx.customMatrixValid);
 
             // Custom shader
-            const QCanvasBrushProgram *program = call->program.get();
             basePs.customProgramId = program ? program->id() : 0;
             basePs.mirrored = call->mirrored;
 
             if (call->type == CallFill) {
-                call->srb[0] = srbWithDummyTexture;
+                // The stencil pass of a custom brush uses the resource layout of
+                // the brush, so it needs the srb of the brush too.
+                call->srb[0] = program ? srbWithCallTexture : srbWithDummyTexture;
                 call->srb[1] = srbWithCallTexture;
 
                 bool winding = call->fillRule == QCanvasPainter::FillRule::NonZero;
@@ -2539,7 +2899,7 @@ void QCPainterRhiRenderer::endPrepare()
                 ps.cullMode = QRhiGraphicsPipeline::None;
                 ps.targetBlend.colorWrite = {};
 
-                call->ps[0] = pipeline(baseKey.withState(ps), rpDesc, srbForLayout, program);
+                call->ps[0] = pipeline(baseKey.withState(ps), rpDesc, srbForCallLayout, program);
 
                 // 2. Draw anti-aliased pixels
                 ps.cullMode = QRhiGraphicsPipeline::Back;
@@ -2557,9 +2917,11 @@ void QCPainterRhiRenderer::endPrepare()
                 ps.stencilBack = ps.stencilFront;
                 ps.topology = QRhiGraphicsPipeline::TriangleStrip;
 
-                call->ps[1] = pipeline(baseKey.withState(ps), rpDesc, srbForLayout, program);
+                call->ps[1] = pipeline(baseKey.withState(ps), rpDesc, srbForCallLayout, program);
 
                 // 3. Draw fill
+                if (fillCoversShapes(call))
+                    ps.topology = basePs.topology;
                 if (stencilClipActive) {
                     ps.stencilReadMask = 0x7F;
                     ps.stencilWriteMask = 0x7F;
@@ -2573,7 +2935,7 @@ void QCPainterRhiRenderer::endPrepare()
                 };
                 ps.stencilBack = ps.stencilFront;
 
-                call->ps[2] = pipeline(baseKey.withState(ps), rpDesc, srbForLayout, program);
+                call->ps[2] = pipeline(baseKey.withState(ps), rpDesc, srbForCallLayout, program);
             } else if (call->type == CallConvexFill) {
                 call->srb[0] = srbWithCallTexture;
 
@@ -2591,12 +2953,12 @@ void QCPainterRhiRenderer::endPrepare()
                     call->stencilRef = 0x80;
                 }
                 // 1. Draw fill
-                call->ps[0] = pipeline(baseKey.withState(ps), rpDesc, srbForLayout, program);
+                call->ps[0] = pipeline(baseKey.withState(ps), rpDesc, srbForCallLayout, program);
 
                 // 2. Draw antialiased edges
                 ps.topology = QRhiGraphicsPipeline::TriangleStrip;
 
-                call->ps[1] = pipeline(baseKey.withState(ps), rpDesc, srbForLayout, program);
+                call->ps[1] = pipeline(baseKey.withState(ps), rpDesc, srbForCallLayout, program);
             } else if (call->type == CallStroke) {
                 call->srb[0] = srbWithCallTexture;
 
@@ -2616,7 +2978,7 @@ void QCPainterRhiRenderer::endPrepare()
                     call->stencilRef = 0x80;
                 }
 
-                call->ps[0] = pipeline(baseKey.withState(ps), rpDesc, srbForLayout, program);
+                call->ps[0] = pipeline(baseKey.withState(ps), rpDesc, srbForCallLayout, program);
 
                 // 2. Fill the stroke base without overlap (for semi-transparent strokes)
                 ps.stencilTestEnable = true;
@@ -2637,7 +2999,7 @@ void QCPainterRhiRenderer::endPrepare()
                 };
                 ps.stencilBack = ps.stencilFront;
 
-                call->ps[1] = pipeline(baseKey.withState(ps), rpDesc, srbForLayout, program);
+                call->ps[1] = pipeline(baseKey.withState(ps), rpDesc, srbForCallLayout, program);
 
                 // 3. Draw anti-aliased pixels.
                 if (stencilClipActive) {
@@ -2655,7 +3017,7 @@ void QCPainterRhiRenderer::endPrepare()
                 };
                 ps.stencilBack = ps.stencilFront;
 
-                call->ps[2] = pipeline(baseKey.withState(ps), rpDesc, srbForLayout, program);
+                call->ps[2] = pipeline(baseKey.withState(ps), rpDesc, srbForCallLayout, program);
 
                 // 4. Clear stencil buffer
                 ps.targetBlend.colorWrite = {};
@@ -2670,7 +3032,7 @@ void QCPainterRhiRenderer::endPrepare()
                 };
                 ps.stencilBack = ps.stencilFront;
 
-                call->ps[3] = pipeline(baseKey.withState(ps), rpDesc, srbForLayout, program);
+                call->ps[3] = pipeline(baseKey.withState(ps), rpDesc, srbForCallLayout, program);
             } else if (call->type == CallText) {
                 call->srb[0] = srbWithCallTexture;
 
@@ -2692,7 +3054,7 @@ void QCPainterRhiRenderer::endPrepare()
                 call->ps[0] = pipeline(
                     baseKey.withState(ps),
                     rpDesc,
-                    srbForLayout,
+                    srbForCallLayout,
                     program);
             } else if (call->type == CallClearStencil) {
                 call->srb[0] = srbWithDummyTexture;
@@ -2710,7 +3072,7 @@ void QCPainterRhiRenderer::endPrepare()
                 ps.cullMode = QRhiGraphicsPipeline::None;
                 ps.targetBlend.colorWrite = {};
 
-                call->ps[0] = pipeline(baseKey.withState(ps), rpDesc, srbForLayout, program);
+                call->ps[0] = pipeline(baseKey.withState(ps), rpDesc, srbForCallLayout, program);
                 stencilClipActive = false;
             } else if (call->type == CallStencilClip) {
                 call->srb[0] = srbWithDummyTexture;
@@ -2805,7 +3167,7 @@ void QCPainterRhiRenderer::endPrepare()
                 ps.cullMode = QRhiGraphicsPipeline::None;
                 ps.targetBlend.colorWrite = {};
 
-                call->ps[0] = pipeline(baseKey.withState(ps), rpDesc, srbForLayout, program);
+                call->ps[0] = pipeline(baseKey.withState(ps), rpDesc, srbForCallLayout, program);
 
                 ps = basePs;
 
@@ -2827,7 +3189,7 @@ void QCPainterRhiRenderer::endPrepare()
 
                 // ps.cullMode = QRhiGraphicsPipeline::None;
                 ps.targetBlend.colorWrite = {};
-                call->ps[1] = pipeline(baseKey.withState(ps), rpDesc, srbForLayout, program);
+                call->ps[1] = pipeline(baseKey.withState(ps), rpDesc, srbForCallLayout, program);
 
                 stencilClipActive = true;
                 call->stencilRef = 0x80; // Just one stencil ref for whole call (change this???)
@@ -2880,8 +3242,17 @@ void QCPainterRhiRenderer::bindPipeline(QCRHICall *call,
 {
     rhiCtx->cb->setGraphicsPipeline(call->ps[pipelineIndex]);
     // Combine offsets
-    QRhiCommandBuffer::DynamicOffset offsets[2] { dynamicOffset, vertDynamicOffset };
-    rhiCtx->cb->setShaderResources(call->srb[srbIndex], 2, offsets);
+    QRhiCommandBuffer::DynamicOffset offsets[3] { dynamicOffset, vertDynamicOffset, {} };
+    int offsetCount = 2;
+    if (call->program && call->program->userUniformBlockSize() > 0) {
+        // Custom brush uniform block, stored with the common uniforms
+        const quint32 startOffset = rhiCtx->vertUniformBufferCommonRegionAlignedSize
+                + rhiCtx->vertUniformsCount * rhiCtx->oneVertUniformBufferSize;
+        offsets[offsetCount++] = { QCanvasShaderProgram::UserUniformBinding,
+                                   startOffset + quint32(rhiCtx->customCalls.at(call->customPlusOne - 1)
+                                                                 .userUniformBufferOffset) };
+    }
+    rhiCtx->cb->setShaderResources(call->srb[srbIndex], offsetCount, offsets);
 
     if (*needsViewport) {
         *needsViewport = false;
@@ -3220,7 +3591,7 @@ void QCPainterRhiRenderer::render()
         // where part 3 (common for vs & fs) starts in the buffer
         const quint32 startOffset = rhiCtx->vertUniformBufferCommonRegionAlignedSize + rhiCtx->vertUniformsCount * rhiCtx->oneVertUniformBufferSize;
         QRhiCommandBuffer::DynamicOffset dynamicOffsetForCall(1, startOffset + call->commonUniformBufferOffset);
-        QRhiCommandBuffer::DynamicOffset dynamicOffsetForCallPlusOne(1, startOffset + call->commonUniformBufferOffset + rhiCtx->oneCommonUniformBufferSize);
+        QRhiCommandBuffer::DynamicOffset dynamicOffsetForCallPlusOne(1, startOffset + call->commonUniformBufferOffset + commonUniformSlotSize(call));
 
         if (call->type == CallFill) {
             // 1. Draw shapes
@@ -3239,10 +3610,17 @@ void QCPainterRhiRenderer::render()
             }
 
             // 3. Draw fill
-            bindPipeline(call, 2, 1, vertDynamicOffsetForCall, dynamicOffsetForCallPlusOne, false, &needsViewport);
-            rhiCtx->cb->draw(call->triangleCount, 1, call->triangleOffset + vbufOffsetAdjust);
-            logFillDrawCallCount++;
-            logFillTriCount += call->triangleCount - 2;
+            if (!fillCoversShapes(call)) {
+                bindPipeline(call, 2, 1, vertDynamicOffsetForCall, dynamicOffsetForCallPlusOne, false, &needsViewport);
+                rhiCtx->cb->draw(call->triangleCount, 1, call->triangleOffset + vbufOffsetAdjust);
+                logFillDrawCallCount++;
+                logFillTriCount += call->triangleCount - 2;
+            } else if (call->indexCount) {
+                bindPipeline(call, 2, 1, vertDynamicOffsetForCall, dynamicOffsetForCallPlusOne, true, &needsViewport);
+                rhiCtx->cb->drawIndexed(call->indexCount, 1, call->indexOffset + ibufOffsetAdjust);
+                logFillDrawCallCount++;
+                logFillTriCount += call->indexCount / 3;
+            }
         } else if (call->type == CallConvexFill) {
             // 1. Draw fill
             if (call->indexCount) {
@@ -3336,6 +3714,7 @@ void QCPainterRhiRenderer::resetForPass()
 
     rhiCtx->vertsCount = 0;
     rhiCtx->indicesCount = 0;
+    rhiCtx->customCalls.clear();
 
     rhiCtx->commonUniformsCount = 0;
     // Note: There is always 1 dynamic vert uniform, with the default transformation.

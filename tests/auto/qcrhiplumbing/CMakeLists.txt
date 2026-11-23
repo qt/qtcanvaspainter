@@ -16,3 +16,42 @@ qt_internal_add_test(tst_qcrhiplumbing
         Qt::CanvasPainter
         Qt::CanvasPainterPrivate
 )
+
+qt_add_canvas_brush(tst_qcrhiplumbing rendertestbrush
+    FRAGMENT "shaders/rendertestbrush.frag"
+    VERTEX "shaders/rendertestbrush.vert"
+    PREFIX "/"
+)
+
+qt_add_canvas_brush(tst_qcrhiplumbing FunctionBrush
+    FRAGMENT "shaders/functionbrush.frag"
+    VERTEX "shaders/functionbrush.vert"
+    PREFIX "/brushes"
+)
+
+# Moves the vertices inside a vertical band
+qt_add_canvas_brush(tst_qcrhiplumbing MoveBrush
+    FRAGMENT "shaders/movebrush.frag"
+    VERTEX "shaders/movebrush.vert"
+    PREFIX "/brushes"
+)
+
+qt_add_canvas_brush(tst_qcrhiplumbing CenterBrush
+    FRAGMENT "shaders/centerbrush.frag"
+    PREFIX "/brushes"
+)
+
+qt_add_canvas_brush(tst_qcrhiplumbing MaxTexturesBrush
+    FRAGMENT "shaders/maxtexturesbrush.frag"
+    PREFIX "/brushes"
+)
+
+qt_add_canvas_brush(tst_qcrhiplumbing LocalSpaceBrush
+    FRAGMENT "shaders/localspacebrush.frag"
+    PREFIX "/brushes"
+)
+
+qt_add_canvas_brush(tst_qcrhiplumbing CanvasSpaceBrush
+    FRAGMENT "shaders/canvasspacebrush.frag"
+    PREFIX "/brushes"
+)
