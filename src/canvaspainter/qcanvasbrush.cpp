@@ -52,7 +52,7 @@ QCanvasBrush &QCanvasBrush::operator=(const QCanvasBrush &brush)
 }
 
 /*!
-    \fn QCanvasBrush::QCanvasBrush(QCanvasImage &&other) noexcept
+    \fn QCanvasBrush::QCanvasBrush(QCanvasBrush &&other) noexcept
 
     Move-constructs a new QCanvasBrush from \a other.
 */
