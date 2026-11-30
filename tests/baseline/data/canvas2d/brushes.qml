@@ -64,8 +64,8 @@ Rectangle {
             g2.addColorStop(0, Qt.rgba(0, 1, 0, 1));
             g2.addColorStop(1, Qt.rgba(1, 0, 0, 1));
             // Switch start & end
-            let prevStart = g2.startPosition();
-            g2.setStartPosition(g2.endPosition());
+            let prevStart = g2.startPosition;
+            g2.setStartPosition(g2.endPosition);
             g2.setEndPosition(prevStart);
             ctx.fillStyle = g2;
             ctx.fillRect(posX, posY, sizeW, sizeH);
@@ -141,7 +141,7 @@ Rectangle {
             let g2 = ctx.createConicalGradient(cX, cY, animationSine);
             g2.addColorStop(0, Qt.rgba(0, 1, 0, 1));
             g2.addColorStop(1, Qt.rgba(1, 0, 0, 1));
-            let oldPos = g2.centerPosition();
+            let oldPos = g2.centerPosition;
             g2.setCenterPosition(oldPos.x + sizeW * 0.25, oldPos.y + sizeH * 0.25);
             ctx.fillStyle = g2;
             ctx.fillRect(posX, posY, sizeW, sizeH);

@@ -40,14 +40,16 @@ class Q_CANVAS2D_EXPORT QCanvas2DLinearGradientValueType : private QCanvasLinear
     QML_VALUE_TYPE(lineargradient2d)
     QML_EXTENDED(QCanvas2DLinearGradientValueType)
     QML_STRUCTURED_VALUE
+    Q_PROPERTY(QPointF startPosition READ startPosition WRITE setStartPosition FINAL)
+    Q_PROPERTY(QPointF endPosition READ endPosition WRITE setEndPosition FINAL)
 
 public:
     Q_INVOKABLE QCanvas2DLinearGradientValueType() = default;
     Q_INVOKABLE void addColorStop(float offset, QColor color);
-    Q_INVOKABLE QPointF startPosition() const;
+    QPointF startPosition() const;
     Q_INVOKABLE void setStartPosition(float x, float y);
     Q_INVOKABLE inline void setStartPosition(QPointF start);
-    Q_INVOKABLE QPointF endPosition() const;
+    QPointF endPosition() const;
     Q_INVOKABLE void setEndPosition(float x, float y);
     Q_INVOKABLE inline void setEndPosition(QPointF end);
 };
@@ -72,22 +74,27 @@ class Q_CANVAS2D_EXPORT QCanvas2DRadialGradientValueType : private QCanvasRadial
     QML_VALUE_TYPE(radialgradient2d)
     QML_EXTENDED(QCanvas2DRadialGradientValueType)
     QML_STRUCTURED_VALUE
+    Q_PROPERTY(QPointF centerPosition READ centerPosition WRITE setCenterPosition FINAL)
+    Q_PROPERTY(QPointF innerCenterPosition READ innerCenterPosition WRITE setInnerCenterPosition FINAL)
+    Q_PROPERTY(QPointF outerCenterPosition READ outerCenterPosition WRITE setOuterCenterPosition FINAL)
+    Q_PROPERTY(float outerRadius READ outerRadius WRITE setOuterRadius FINAL)
+    Q_PROPERTY(float innerRadius READ innerRadius WRITE setInnerRadius FINAL)
 
 public:
     Q_INVOKABLE QCanvas2DRadialGradientValueType() = default;
     Q_INVOKABLE void addColorStop(float offset, QColor color);
-    Q_INVOKABLE QPointF centerPosition() const;
+    QPointF centerPosition() const;
     Q_INVOKABLE void setCenterPosition(float x, float y);
     Q_INVOKABLE inline void setCenterPosition(QPointF center);
-    Q_INVOKABLE QPointF innerCenterPosition() const;
+    QPointF innerCenterPosition() const;
     Q_INVOKABLE void setInnerCenterPosition(float x, float y);
     Q_INVOKABLE inline void setInnerCenterPosition(QPointF center);
-    Q_INVOKABLE QPointF outerCenterPosition() const;
+    QPointF outerCenterPosition() const;
     Q_INVOKABLE void setOuterCenterPosition(float x, float y);
     Q_INVOKABLE inline void setOuterCenterPosition(QPointF center);
-    Q_INVOKABLE float outerRadius() const;
+    float outerRadius() const;
     Q_INVOKABLE void setOuterRadius(float radius);
-    Q_INVOKABLE float innerRadius() const;
+    float innerRadius() const;
     Q_INVOKABLE void setInnerRadius(float radius);
 };
 
@@ -116,14 +123,16 @@ class Q_CANVAS2D_EXPORT QCanvas2DConicalGradientValueType : private QCanvasConic
     QML_VALUE_TYPE(conicalgradient2d)
     QML_EXTENDED(QCanvas2DConicalGradientValueType)
     QML_STRUCTURED_VALUE
+    Q_PROPERTY(QPointF centerPosition READ centerPosition WRITE setCenterPosition FINAL)
+    Q_PROPERTY(float startAngle READ startAngle WRITE setStartAngle FINAL)
 
 public:
     Q_INVOKABLE QCanvas2DConicalGradientValueType() = default;
     Q_INVOKABLE void addColorStop(float offset, QColor color);
-    Q_INVOKABLE QPointF centerPosition() const;
+    QPointF centerPosition() const;
     Q_INVOKABLE void setCenterPosition(float x, float y);
     Q_INVOKABLE inline void setCenterPosition(QPointF center);
-    Q_INVOKABLE float startAngle() const;
+    float startAngle() const;
     Q_INVOKABLE void setStartAngle(float angle);
 };
 
@@ -142,16 +151,19 @@ class Q_CANVAS2D_EXPORT QCanvas2DBoxGradientValueType : private QCanvasBoxGradie
     QML_VALUE_TYPE(boxgradient2d)
     QML_EXTENDED(QCanvas2DBoxGradientValueType)
     QML_STRUCTURED_VALUE
+    Q_PROPERTY(QRectF rect READ rect WRITE setRect FINAL)
+    Q_PROPERTY(float feather READ feather WRITE setFeather FINAL)
+    Q_PROPERTY(float radius READ radius WRITE setRadius FINAL)
 
 public:
     Q_INVOKABLE QCanvas2DBoxGradientValueType() = default;
     Q_INVOKABLE void addColorStop(float offset, QColor color);
-    Q_INVOKABLE QRectF rect() const;
+    QRectF rect() const;
     Q_INVOKABLE void setRect(float x, float y, float width, float height);
     Q_INVOKABLE inline void setRect(const QRectF &rect);
-    Q_INVOKABLE float feather() const;
+    float feather() const;
     Q_INVOKABLE void setFeather(float feather);
-    Q_INVOKABLE float radius() const;
+    float radius() const;
     Q_INVOKABLE void setRadius(float radius);
 };
 
@@ -170,24 +182,31 @@ class Q_CANVAS2D_EXPORT QCanvas2DGridPatternValueType : private QCanvasGridPatte
     QML_VALUE_TYPE(gridpattern2d)
     QML_EXTENDED(QCanvas2DGridPatternValueType)
     QML_STRUCTURED_VALUE
+    Q_PROPERTY(QPointF startPosition READ startPosition WRITE setStartPosition FINAL)
+    Q_PROPERTY(QSizeF cellSize READ cellSize WRITE setCellSize FINAL)
+    Q_PROPERTY(float lineWidth READ lineWidth WRITE setLineWidth FINAL)
+    Q_PROPERTY(float feather READ feather WRITE setFeather FINAL)
+    Q_PROPERTY(float rotation READ rotation WRITE setRotation FINAL)
+    Q_PROPERTY(QColor lineColor READ lineColor WRITE setLineColor FINAL)
+    Q_PROPERTY(QColor backgroundColor READ backgroundColor WRITE setBackgroundColor FINAL)
 
 public:
     Q_INVOKABLE QCanvas2DGridPatternValueType() = default;
-    Q_INVOKABLE QPointF startPosition() const;
+    QPointF startPosition() const;
     Q_INVOKABLE void setStartPosition(float x, float y);
     Q_INVOKABLE inline void setStartPosition(QPointF point);
-    Q_INVOKABLE QSizeF cellSize() const;
+    QSizeF cellSize() const;
     Q_INVOKABLE void setCellSize(float width, float height);
     Q_INVOKABLE inline void setCellSize(QSizeF size);
-    Q_INVOKABLE float lineWidth() const;
+    float lineWidth() const;
     Q_INVOKABLE void setLineWidth(float width);
-    Q_INVOKABLE float feather() const;
+    float feather() const;
     Q_INVOKABLE void setFeather(float feather);
-    Q_INVOKABLE float rotation() const;
+    float rotation() const;
     Q_INVOKABLE void setRotation(float rotation);
-    Q_INVOKABLE QColor lineColor() const;
+    QColor lineColor() const;
     Q_INVOKABLE void setLineColor(QColor color);
-    Q_INVOKABLE QColor backgroundColor() const;
+    QColor backgroundColor() const;
     Q_INVOKABLE void setBackgroundColor(QColor color);
 };
 
@@ -211,28 +230,37 @@ class Q_CANVAS2D_EXPORT QCanvas2DBoxShadowValueType : private QCanvasBoxShadow
     QML_VALUE_TYPE(boxshadow2d)
     QML_EXTENDED(QCanvas2DBoxShadowValueType)
     QML_STRUCTURED_VALUE
+    Q_PROPERTY(QRectF rect READ rect WRITE setRect FINAL)
+    Q_PROPERTY(float radius READ radius WRITE setRadius FINAL)
+    Q_PROPERTY(float blur READ blur WRITE setBlur FINAL)
+    Q_PROPERTY(float spread READ spread WRITE setSpread FINAL)
+    Q_PROPERTY(QColor color READ color WRITE setColor FINAL)
+    Q_PROPERTY(float topLeftRadius READ topLeftRadius WRITE setTopLeftRadius FINAL)
+    Q_PROPERTY(float topRightRadius READ topRightRadius WRITE setTopRightRadius FINAL)
+    Q_PROPERTY(float bottomLeftRadius READ bottomLeftRadius WRITE setBottomLeftRadius FINAL)
+    Q_PROPERTY(float bottomRightRadius READ bottomRightRadius WRITE setBottomRightRadius FINAL)
 
 public:
     Q_INVOKABLE QCanvas2DBoxShadowValueType() = default;
-    Q_INVOKABLE QRectF rect() const;
+    QRectF rect() const;
     Q_INVOKABLE inline void setRect(const QRectF &rect);
     Q_INVOKABLE void setRect(float x, float y, float width, float height);
     Q_INVOKABLE QRectF boundingRect() const;
-    Q_INVOKABLE float radius() const;
+    float radius() const;
     Q_INVOKABLE void setRadius(float radius);
-    Q_INVOKABLE float blur() const;
+    float blur() const;
     Q_INVOKABLE void setBlur(float blur);
-    Q_INVOKABLE float spread() const;
+    float spread() const;
     Q_INVOKABLE void setSpread(float spread);
-    Q_INVOKABLE QColor color() const;
+    QColor color() const;
     Q_INVOKABLE void setColor(QColor color);
-    Q_INVOKABLE float topLeftRadius() const;
+    float topLeftRadius() const;
     Q_INVOKABLE void setTopLeftRadius(float radius);
-    Q_INVOKABLE float topRightRadius() const;
+    float topRightRadius() const;
     Q_INVOKABLE void setTopRightRadius(float radius);
-    Q_INVOKABLE float bottomLeftRadius() const;
+    float bottomLeftRadius() const;
     Q_INVOKABLE void setBottomLeftRadius(float radius);
-    Q_INVOKABLE float bottomRightRadius() const;
+    float bottomRightRadius() const;
     Q_INVOKABLE void setBottomRightRadius(float radius);
 };
 
@@ -251,18 +279,22 @@ class Q_CANVAS2D_EXPORT QCanvas2DImagePatternValueType : private QCanvasImagePat
     QML_VALUE_TYPE(imagepattern2d)
     QML_EXTENDED(QCanvas2DImagePatternValueType)
     QML_STRUCTURED_VALUE
+    Q_PROPERTY(QPointF startPosition READ startPosition WRITE setStartPosition FINAL)
+    Q_PROPERTY(QSizeF imageSize READ imageSize WRITE setImageSize FINAL)
+    Q_PROPERTY(float rotation READ rotation WRITE setRotation FINAL)
+    Q_PROPERTY(QColor tintColor READ tintColor WRITE setTintColor FINAL)
 
 public:
     Q_INVOKABLE QCanvas2DImagePatternValueType() = default;
-    Q_INVOKABLE QPointF startPosition() const;
+    QPointF startPosition() const;
     Q_INVOKABLE void setStartPosition(float x, float y);
     Q_INVOKABLE inline void setStartPosition(QPointF point);
-    Q_INVOKABLE QSizeF imageSize() const;
+    QSizeF imageSize() const;
     Q_INVOKABLE void setImageSize(float width, float height);
     Q_INVOKABLE inline void setImageSize(QSizeF size);
-    Q_INVOKABLE float rotation() const;
+    float rotation() const;
     Q_INVOKABLE void setRotation(float rotation);
-    Q_INVOKABLE QColor tintColor() const;
+    QColor tintColor() const;
     Q_INVOKABLE void setTintColor(QColor color);
 };
 
@@ -286,6 +318,8 @@ class Q_CANVAS2D_EXPORT QCanvas2DCustomBrushValueType : private QCanvasCustomBru
     QML_VALUE_TYPE(custombrush2d)
     QML_EXTENDED(QCanvas2DCustomBrushValueType)
     QML_STRUCTURED_VALUE
+    Q_PROPERTY(bool animationRunning READ isAnimationRunning WRITE setAnimationRunning FINAL)
+    Q_PROPERTY(qreal animationTime READ animationTime WRITE setAnimationTime FINAL)
 
 public:
     Q_INVOKABLE QCanvas2DCustomBrushValueType() = default;
@@ -295,9 +329,9 @@ public:
     Q_INVOKABLE QVariant uniformValue(const QString &name) const;
     Q_INVOKABLE QStringList textureNames() const;
     Q_INVOKABLE bool setTexture(const QString &name, const QCanvasImagePattern &pattern);
-    Q_INVOKABLE bool isAnimationRunning() const;
+    bool isAnimationRunning() const;
     Q_INVOKABLE void setAnimationRunning(bool running);
-    Q_INVOKABLE qreal animationTime() const;
+    qreal animationTime() const;
     Q_INVOKABLE void setAnimationTime(qreal seconds);
 };
 

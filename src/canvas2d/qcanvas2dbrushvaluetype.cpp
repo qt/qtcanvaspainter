@@ -45,9 +45,12 @@ void QCanvas2DLinearGradientValueType::addColorStop(float offset, QColor color)
 }
 
 /*!
-    \qmlmethod point lineargradient2d::startPosition()
+    \qmlproperty point lineargradient2d::startPosition
+    \since 6.13
 
-    Returns the start point of linear gradient.
+    The start point of linear gradient.
+
+    It can also be set with \l{setStartPosition()}.
 */
 
 QPointF QCanvas2DLinearGradientValueType::startPosition() const
@@ -74,9 +77,12 @@ void QCanvas2DLinearGradientValueType::setStartPosition(float x, float y)
 }
 
 /*!
-    \qmlmethod point lineargradient2d::endPosition()
+    \qmlproperty point lineargradient2d::endPosition
+    \since 6.13
 
-    Returns the end point of linear gradient.
+    The end point of linear gradient.
+
+    It can also be set with \l{setEndPosition()}.
 */
 
 QPointF QCanvas2DLinearGradientValueType::endPosition() const
@@ -138,12 +144,13 @@ void QCanvas2DRadialGradientValueType::addColorStop(float offset, QColor color)
 }
 
 /*!
-    \qmlmethod point radialgradient2d::centerPosition()
+    \qmlproperty point radialgradient2d::centerPosition
+    \since 6.13
 
-    Returns the center point of radial gradient.
-    This is the same as \l outerCenterPosition().
+    The center point of radial gradient.
+    This is the same as \l outerCenterPosition.
 
-    \sa setCenterPosition()
+    It can also be set with \l{setCenterPosition()}.
 */
 
 QPointF QCanvas2DRadialGradientValueType::centerPosition() const
@@ -167,7 +174,7 @@ QPointF QCanvas2DRadialGradientValueType::centerPosition() const
     So after calling this, the gradient is symmetric (inner and outer
     positions are the same).
 
-    \sa centerPosition()
+    \sa centerPosition
 */
 
 void QCanvas2DRadialGradientValueType::setCenterPosition(float x, float y)
@@ -176,11 +183,12 @@ void QCanvas2DRadialGradientValueType::setCenterPosition(float x, float y)
 }
 
 /*!
-    \qmlmethod point radialgradient2d::innerCenterPosition()
+    \qmlproperty point radialgradient2d::innerCenterPosition
+    \since 6.13
 
-    Returns the inner center point of radial gradient.
+    The inner center point of radial gradient.
 
-    \sa setInnerCenterPosition()
+    It can also be set with \l{setInnerCenterPosition()}.
 */
 
 QPointF QCanvas2DRadialGradientValueType::innerCenterPosition() const
@@ -200,7 +208,7 @@ QPointF QCanvas2DRadialGradientValueType::innerCenterPosition() const
 
     Sets the inner center point of radial gradient to ( \a x, \a y).
 
-    \sa innerCenterPosition()
+    \sa innerCenterPosition
 */
 
 void QCanvas2DRadialGradientValueType::setInnerCenterPosition(float x, float y)
@@ -209,11 +217,12 @@ void QCanvas2DRadialGradientValueType::setInnerCenterPosition(float x, float y)
 }
 
 /*!
-    \qmlmethod point radialgradient2d::outerCenterPosition()
+    \qmlproperty point radialgradient2d::outerCenterPosition
+    \since 6.13
 
-    Returns the outer center point of radial gradient.
+    The outer center point of radial gradient.
 
-    \sa setOuterCenterPosition()
+    It can also be set with \l{setOuterCenterPosition()}.
 */
 
 QPointF QCanvas2DRadialGradientValueType::outerCenterPosition() const
@@ -233,7 +242,7 @@ QPointF QCanvas2DRadialGradientValueType::outerCenterPosition() const
 
     Sets the outer center point of radial gradient to ( \a x, \a y).
 
-    \sa outerCenterPosition()
+    \sa outerCenterPosition
 */
 
 void QCanvas2DRadialGradientValueType::setOuterCenterPosition(float x, float y)
@@ -242,11 +251,12 @@ void QCanvas2DRadialGradientValueType::setOuterCenterPosition(float x, float y)
 }
 
 /*!
-    \qmlmethod real radialgradient2d::outerRadius()
+    \qmlproperty real radialgradient2d::outerRadius
+    \since 6.13
 
-    Returns the outer radius of radial gradient.
+    The outer radius of radial gradient.
 
-    \sa setOuterRadius()
+    It can also be set with \l{setOuterRadius()}.
 */
 
 float QCanvas2DRadialGradientValueType::outerRadius() const
@@ -267,10 +277,12 @@ void QCanvas2DRadialGradientValueType::setOuterRadius(float radius)
 }
 
 /*!
-    \qmlmethod real radialgradient2d::innerRadius()
+    \qmlproperty real radialgradient2d::innerRadius
+    \since 6.13
 
-    Returns the inner radius of radial gradient.
-    \sa setInnerRadius()
+    The inner radius of radial gradient.
+
+    It can also be set with \l{setInnerRadius()}.
 */
 
 float QCanvas2DRadialGradientValueType::innerRadius() const
@@ -328,10 +340,12 @@ void QCanvas2DConicalGradientValueType::addColorStop(float offset, QColor color)
 }
 
 /*!
-    \qmlmethod point conicalgradient2d::centerPosition()
+    \qmlproperty point conicalgradient2d::centerPosition
+    \since 6.13
 
-    Returns the center point of conical gradient.
-    \sa setCenterPosition()
+    The center point of conical gradient.
+
+    It can also be set with \l{setCenterPosition()}.
 */
 
 QPointF QCanvas2DConicalGradientValueType::centerPosition() const
@@ -358,9 +372,12 @@ void QCanvas2DConicalGradientValueType::setCenterPosition(float x, float y)
 }
 
 /*!
-    \qmlmethod real conicalgradient2d::startAngle()
+    \qmlproperty real conicalgradient2d::startAngle
+    \since 6.13
 
-    Returns the start angle of conical gradient in radians.
+    The start angle of conical gradient in radians.
+
+    It can also be set with \l{setStartAngle()}.
 */
 
 float QCanvas2DConicalGradientValueType::startAngle() const
@@ -417,10 +434,12 @@ void QCanvas2DBoxGradientValueType::addColorStop(float offset, QColor color)
 }
 
 /*!
-    \qmlmethod rect boxgradient2d::rect()
+    \qmlproperty rect boxgradient2d::rect
+    \since 6.13
 
-    Returns the rectangle area of the box gradient.
-    \sa setRect()
+    The rectangle area of the box gradient.
+
+    It can also be set with \l{setRect()}.
 */
 
 QRectF QCanvas2DBoxGradientValueType::rect() const
@@ -447,10 +466,12 @@ void QCanvas2DBoxGradientValueType::setRect(float x, float y, float width, float
 }
 
 /*!
-    \qmlmethod real boxgradient2d::feather()
+    \qmlproperty real boxgradient2d::feather
+    \since 6.13
 
-    Returns the feather of the box gradient.
-    \sa setFeather()
+    The feather of the box gradient.
+
+    It can also be set with \l{setFeather()}.
 */
 
 float QCanvas2DBoxGradientValueType::feather() const
@@ -470,10 +491,12 @@ void QCanvas2DBoxGradientValueType::setFeather(float feather)
 }
 
 /*!
-    \qmlmethod real boxgradient2d::radius()
+    \qmlproperty real boxgradient2d::radius
+    \since 6.13
 
-    Returns the radius of the box gradient.
-    \sa setRadius()
+    The radius of the box gradient.
+
+    It can also be set with \l{setRadius()}.
 */
 
 float QCanvas2DBoxGradientValueType::radius() const
@@ -485,7 +508,7 @@ float QCanvas2DBoxGradientValueType::radius() const
     \qmlmethod void boxgradient2d::setRadius(real radius)
 
     Sets the radius of box gradient to \a radius.
-    The maximum radius is half of width or height of rect(),
+    The maximum radius is half of width or height of \l rect,
     depending on which one is smaller.
 */
 
@@ -508,10 +531,12 @@ void QCanvas2DBoxGradientValueType::setRadius(float radius)
 */
 
 /*!
-    \qmlmethod point gridpattern2d::startPosition()
+    \qmlproperty point gridpattern2d::startPosition
+    \since 6.13
 
-    Returns the start point of grid pattern.
-    \sa setStartPosition()
+    The start point of grid pattern.
+
+    It can also be set with \l{setStartPosition()}.
 */
 
 QPointF QCanvas2DGridPatternValueType::startPosition() const
@@ -544,10 +569,12 @@ void QCanvas2DGridPatternValueType::setStartPosition(float x, float y)
 }
 
 /*!
-    \qmlmethod size gridpattern2d::cellSize()
+    \qmlproperty size gridpattern2d::cellSize
+    \since 6.13
 
-    Returns the size of a single cell in grid pattern.
-    \sa setCellSize()
+    The size of a single cell in grid pattern.
+
+    It can also be set with \l{setCellSize()}.
 */
 
 QSizeF QCanvas2DGridPatternValueType::cellSize() const
@@ -580,10 +607,12 @@ void QCanvas2DGridPatternValueType::setCellSize(float width, float height)
 }
 
 /*!
-    \qmlmethod real gridpattern2d::lineWidth()
+    \qmlproperty real gridpattern2d::lineWidth
+    \since 6.13
 
-    Returns the width of a stroke line in grid pattern.
-    \sa setLineWidth()
+    The width of a stroke line in grid pattern.
+
+    It can also be set with \l{setLineWidth()}.
 */
 
 float QCanvas2DGridPatternValueType::lineWidth() const
@@ -604,9 +633,12 @@ void QCanvas2DGridPatternValueType::setLineWidth(float width)
 }
 
 /*!
-    \qmlmethod real gridpattern2d::feather()
+    \qmlproperty real gridpattern2d::feather
+    \since 6.13
 
-    Returns the pattern feather in pixels.
+    The pattern feather in pixels.
+
+    It can also be set with \l{setFeather()}.
 */
 
 float QCanvas2DGridPatternValueType::feather() const
@@ -627,9 +659,12 @@ void QCanvas2DGridPatternValueType::setFeather(float feather)
 }
 
 /*!
-    \qmlmethod real gridpattern2d::rotation()
+    \qmlproperty real gridpattern2d::rotation
+    \since 6.13
 
-    Returns the pattern rotation in radians.
+    The pattern rotation in radians.
+
+    It can also be set with \l{setRotation()}.
 */
 
 float QCanvas2DGridPatternValueType::rotation() const
@@ -641,7 +676,7 @@ float QCanvas2DGridPatternValueType::rotation() const
     \qmlmethod void gridpattern2d::setRotation(real rotation)
 
     Sets the pattern rotation to \a rotation in radians.
-    Rotation is done around the grid startPosition().
+    Rotation is done around the grid \l startPosition.
     The default value is \c 0.0, meaning the grid is not rotated.
 */
 
@@ -651,9 +686,12 @@ void QCanvas2DGridPatternValueType::setRotation(float rotation)
 }
 
 /*!
-    \qmlmethod color gridpattern2d::lineColor()
+    \qmlproperty color gridpattern2d::lineColor
+    \since 6.13
 
-    Returns the pattern grid line color.
+    The pattern grid line color.
+
+    It can also be set with \l{setLineColor()}.
 */
 
 QColor QCanvas2DGridPatternValueType::lineColor() const
@@ -674,9 +712,12 @@ void QCanvas2DGridPatternValueType::setLineColor(QColor color)
 }
 
 /*!
-    \qmlmethod color gridpattern2d::backgroundColor()
+    \qmlproperty color gridpattern2d::backgroundColor
+    \since 6.13
 
-    Returns the pattern grid background color.
+    The pattern grid background color.
+
+    It can also be set with \l{setBackgroundColor()}.
 */
 
 QColor QCanvas2DGridPatternValueType::backgroundColor() const
@@ -710,10 +751,12 @@ void QCanvas2DGridPatternValueType::setBackgroundColor(QColor color)
 */
 
 /*!
-    \qmlmethod rect boxshadow2d::rect()
+    \qmlproperty rect boxshadow2d::rect
+    \since 6.13
 
-    Returns the rect area of shadow box.
-    \sa setRect()
+    The rect area of shadow box.
+
+    It can also be set with \l{setRect()}.
 */
 
 QRectF QCanvas2DBoxShadowValueType::rect() const
@@ -732,7 +775,7 @@ QRectF QCanvas2DBoxShadowValueType::rect() const
     \qmlmethod void boxshadow2d::setRect(real x, real y, real width, real height)
 
     Sets the rect area of shadow box to (\a x, \a y, \a width, \a height).
-    \sa rect()
+    \sa rect
 */
 
 void QCanvas2DBoxShadowValueType::setRect(float x, float y, float width, float height)
@@ -744,7 +787,7 @@ void QCanvas2DBoxShadowValueType::setRect(float x, float y, float width, float h
     \qmlmethod rect boxshadow2d::boundingRect()
 
     Returns the area covered by the shadow. This takes into
-    account the shadow \l rect(), \l blur() and \l spread().
+    account the shadow \l rect, \l blur and \l spread.
     If you don't want to use \l QCanvasPainter::drawBoxShadow() helper
     method, this can be used to for e.g. adding correctly sized
     \l QCanvasPainter::rect() into the path.
@@ -758,10 +801,12 @@ QRectF QCanvas2DBoxShadowValueType::boundingRect() const
 }
 
 /*!
-    \qmlmethod real boxshadow2d::radius()
+    \qmlproperty real boxshadow2d::radius
+    \since 6.13
 
-    Returns the radius of shadow box.
-    \sa setRadius()
+    The radius of shadow box.
+
+    It can also be set with \l{setRadius()}.
 */
 
 float QCanvas2DBoxShadowValueType::radius() const
@@ -782,10 +827,12 @@ void QCanvas2DBoxShadowValueType::setRadius(float radius)
 }
 
 /*!
-    \qmlmethod real boxshadow2d::blur()
+    \qmlproperty real boxshadow2d::blur
+    \since 6.13
 
-    Returns the blur of shadow box.
-    \sa setBlur()
+    The blur of shadow box.
+
+    It can also be set with \l{setBlur()}.
 */
 
 float QCanvas2DBoxShadowValueType::blur() const
@@ -806,10 +853,12 @@ void QCanvas2DBoxShadowValueType::setBlur(float blur)
 }
 
 /*!
-    \qmlmethod real boxshadow2d::spread()
+    \qmlproperty real boxshadow2d::spread
+    \since 6.13
 
-    Returns the spread of shadow box.
-    \sa setSpread()
+    The spread of shadow box.
+
+    It can also be set with \l{setSpread()}.
 */
 
 float QCanvas2DBoxShadowValueType::spread() const
@@ -830,10 +879,12 @@ void QCanvas2DBoxShadowValueType::setSpread(float spread)
 }
 
 /*!
-    \qmlmethod color boxshadow2d::color()
+    \qmlproperty color boxshadow2d::color
+    \since 6.13
 
-    Returns the color of shadow box.
-    \sa setColor()
+    The color of shadow box.
+
+    It can also be set with \l{setColor()}.
 */
 
 QColor QCanvas2DBoxShadowValueType::color() const
@@ -854,12 +905,15 @@ void QCanvas2DBoxShadowValueType::setColor(QColor color)
 }
 
 /*!
-    \qmlmethod real boxshadow2d::topLeftRadius()
+    \qmlproperty real boxshadow2d::topLeftRadius
+    \since 6.13
 
-    Returns the top-left radius of shadow box.
+    The top-left radius of shadow box.
     When this is \c -1, painting of the shadow
-    will use the value of \l radius() for this corner.
+    will use the value of \l radius for this corner.
     The default value is \c -1.
+
+    It can also be set with \l{setTopLeftRadius()}.
 */
 
 float QCanvas2DBoxShadowValueType::topLeftRadius() const
@@ -872,7 +926,7 @@ float QCanvas2DBoxShadowValueType::topLeftRadius() const
 
     Sets the top-left corner radius to \a radius.
     The default value is \c -1 which means that individual
-    radius has not been set for this corner, and common \l radius()
+    radius has not been set for this corner, and common \l radius
     is used instead.
 */
 
@@ -882,12 +936,15 @@ void QCanvas2DBoxShadowValueType::setTopLeftRadius(float radius)
 }
 
 /*!
-    \qmlmethod real boxshadow2d::topRightRadius()
+    \qmlproperty real boxshadow2d::topRightRadius
+    \since 6.13
 
-    Returns the top-right radius of shadow box.
+    The top-right radius of shadow box.
     When this is \c -1, painting of the shadow
-    will use the value of \l radius() for this corner.
+    will use the value of \l radius for this corner.
     The default value is \c -1.
+
+    It can also be set with \l{setTopRightRadius()}.
 */
 
 float QCanvas2DBoxShadowValueType::topRightRadius() const
@@ -900,7 +957,7 @@ float QCanvas2DBoxShadowValueType::topRightRadius() const
 
     Sets the top-right corner radius to \a radius.
     The default value is \c -1 which means that individual
-    radius has not been set for this corner, and common \l radius()
+    radius has not been set for this corner, and common \l radius
     is used instead.
 */
 
@@ -910,12 +967,15 @@ void QCanvas2DBoxShadowValueType::setTopRightRadius(float radius)
 }
 
 /*!
-    \qmlmethod real boxshadow2d::bottomLeftRadius()
+    \qmlproperty real boxshadow2d::bottomLeftRadius
+    \since 6.13
 
-    Returns the bottom-left radius of shadow box.
+    The bottom-left radius of shadow box.
     When this is \c -1, painting of the shadow
-    will use the value of \l radius() for this corner.
+    will use the value of \l radius for this corner.
     The default value is \c -1.
+
+    It can also be set with \l{setBottomLeftRadius()}.
 */
 
 float QCanvas2DBoxShadowValueType::bottomLeftRadius() const
@@ -928,7 +988,7 @@ float QCanvas2DBoxShadowValueType::bottomLeftRadius() const
 
     Sets the bottom-left corner radius to \a radius.
     The default value is \c -1 which means that individual
-    radius has not been set for this corner, and common \l radius()
+    radius has not been set for this corner, and common \l radius
     is used instead.
 */
 
@@ -938,12 +998,15 @@ void QCanvas2DBoxShadowValueType::setBottomLeftRadius(float radius)
 }
 
 /*!
-    \qmlmethod real boxshadow2d::bottomRightRadius()
+    \qmlproperty real boxshadow2d::bottomRightRadius
+    \since 6.13
 
-    Returns the bottom-right radius of shadow box.
+    The bottom-right radius of shadow box.
     When this is \c -1, painting of the shadow
-    will use the value of \l radius() for this corner.
+    will use the value of \l radius for this corner.
     The default value is \c -1.
+
+    It can also be set with \l{setBottomRightRadius()}.
 */
 
 float QCanvas2DBoxShadowValueType::bottomRightRadius() const
@@ -956,7 +1019,7 @@ float QCanvas2DBoxShadowValueType::bottomRightRadius() const
 
     Sets the bottom-right corner radius to \a radius.
     The default value is \c -1 which means that individual
-    radius has not been set for this corner, and common \l radius()
+    radius has not been set for this corner, and common \l radius
     is used instead.
 */
 
@@ -979,10 +1042,12 @@ void QCanvas2DBoxShadowValueType::setBottomRightRadius(float radius)
 */
 
 /*!
-    \qmlmethod point imagepattern2d::startPosition()
+    \qmlproperty point imagepattern2d::startPosition
+    \since 6.13
 
-    Returns the start point of image pattern.
-    \sa setStartPosition()
+    The start point of image pattern.
+
+    It can also be set with \l{setStartPosition()}.
 */
 
 QPointF QCanvas2DImagePatternValueType::startPosition() const
@@ -1015,10 +1080,12 @@ void QCanvas2DImagePatternValueType::setStartPosition(float x, float y)
 }
 
 /*!
-    \qmlmethod size imagepattern2d::imageSize()
+    \qmlproperty size imagepattern2d::imageSize
+    \since 6.13
 
-    Returns the size of a single image in pattern.
-    \sa setImageSize()
+    The size of a single image in pattern.
+
+    It can also be set with \l{setImageSize()}.
 */
 
 QSizeF QCanvas2DImagePatternValueType::imageSize() const
@@ -1045,9 +1112,12 @@ void QCanvas2DImagePatternValueType::setImageSize(float width, float height)
 }
 
 /*!
-    \qmlmethod real imagepattern2d::rotation()
+    \qmlproperty real imagepattern2d::rotation
+    \since 6.13
 
-    Returns the pattern rotation in radians.
+    The pattern rotation in radians.
+
+    It can also be set with \l{setRotation()}.
 */
 
 float QCanvas2DImagePatternValueType::rotation() const
@@ -1059,7 +1129,7 @@ float QCanvas2DImagePatternValueType::rotation() const
     \qmlmethod void imagepattern2d::setRotation(real rotation)
 
     Sets the pattern rotation to \a rotation in radians.
-    Rotation is done around the image startPosition().
+    Rotation is done around the image \l startPosition.
     The default value is \c 0.0, meaning the image is not rotated.
 */
 
@@ -1069,9 +1139,12 @@ void QCanvas2DImagePatternValueType::setRotation(float rotation)
 }
 
 /*!
-    \qmlmethod color imagepattern2d::tintColor()
+    \qmlproperty color imagepattern2d::tintColor
+    \since 6.13
 
-    Returns the pattern tint color.
+    The pattern tint color.
+
+    It can also be set with \l{setTintColor()}.
 */
 
 QColor QCanvas2DImagePatternValueType::tintColor() const
@@ -1136,7 +1209,7 @@ void QCanvas2DImagePatternValueType::setTintColor(QColor color)
         if (!waveBrush.isValid())
             waveBrush = ctx.createCustomBrush(":/brushes/WaveBrush.qcb");
         // Starts the animation in the first paint, continues it in the next
-        waveBrush.setAnimationRunning(waving);
+        waveBrush.animationRunning = waving;
         ctx.fillStyle = waveBrush;
         ctx.fillRect(0, 0, width, height);
     }
@@ -1264,11 +1337,11 @@ bool QCanvas2DCustomBrushValueType::setTexture(const QString &name, const QCanva
 }
 
 /*!
-    \qmlmethod bool custombrush2d::isAnimationRunning()
+    \qmlproperty bool custombrush2d::animationRunning
 
-    Returns \c true if the animation of the brush is running.
+    \c true if the animation of the brush is running.
 
-    \sa setAnimationRunning()
+    It can also be set with \l{setAnimationRunning()}.
 */
 
 bool QCanvas2DCustomBrushValueType::isAnimationRunning() const
@@ -1296,11 +1369,11 @@ void QCanvas2DCustomBrushValueType::setAnimationRunning(bool running)
 }
 
 /*!
-    \qmlmethod real custombrush2d::animationTime()
+    \qmlproperty real custombrush2d::animationTime
 
-    Returns the animation time of the brush in seconds.
+    The animation time of the brush in seconds.
 
-    \sa setAnimationTime()
+    It can also be set with \l{setAnimationTime()}.
 */
 
 qreal QCanvas2DCustomBrushValueType::animationTime() const

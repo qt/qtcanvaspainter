@@ -62,6 +62,7 @@ private slots:
     void animation();
     void strokeFrame();
     void textureFiltering();
+    void properties();
 
 private:
     std::unique_ptr<QQuickView> createView(const QString &mode,
@@ -427,6 +428,35 @@ void tst_QCanvas2DBrush::textureFiltering()
     QVERIFY2(nearestLeft < 8, qPrintable(QString::number(nearestLeft)));
     const int linearLeft = qRed(image.pixel(int(40 * scale), int(87 * scale)));
     QVERIFY2(linearLeft > 30 && linearLeft < 130, qPrintable(QString::number(linearLeft)));
+}
+
+// The values are properties, and the setters of 6.12 still work
+void tst_QCanvas2DBrush::properties()
+{
+    auto view = createView(u"properties"_s);
+    QVERIFY(view);
+    QTRY_VERIFY(view->rootObject()->property("paintCount").toInt() > 0);
+    const QVariantMap r = results(view.get());
+
+    const QVariantList linear = r.value(u"linear"_s).toList();
+    QCOMPARE(linear.at(0).toPointF(), QPointF(1, 2));
+    QCOMPARE(linear.at(1).toPointF(), QPointF(3, 4));
+    QCOMPARE(r.value(u"linearChanged"_s).toPointF(), QPointF(5, 6));
+
+    const QVariantList shadow = r.value(u"shadow"_s).toList();
+    QCOMPARE(shadow.at(0).toReal(), 2.0);
+    QCOMPARE(shadow.at(1).toReal(), 3.0);
+    QCOMPARE(shadow.at(2).value<QColor>(), QColor(Qt::red));
+    QCOMPARE(shadow.at(3).toReal(), 4.0);
+    QVERIFY(shadow.at(4).toRectF().contains(QRectF(0, 0, 10, 10)));
+
+    const QVariantList grid = r.value(u"grid"_s).toList();
+    QCOMPARE(grid.at(0).toSizeF(), QSizeF(4, 5));
+    QCOMPARE(grid.at(1).value<QColor>(), QColor(Qt::blue));
+
+    const QVariantList brush = r.value(u"brush"_s).toList();
+    QVERIFY(brush.at(0).toBool());
+    QVERIFY(brush.at(1).toReal() >= 2.0);
 }
 
 QTEST_MAIN(tst_QCanvas2DBrush)

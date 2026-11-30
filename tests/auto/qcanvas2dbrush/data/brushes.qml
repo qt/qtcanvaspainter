@@ -27,7 +27,7 @@ Item {
             r.valid = brush.isValid();
             r.uniformNames = brush.uniformNames();
             r.textureNames = brush.textureNames();
-            r.animationRunning = brush.isAnimationRunning();
+            r.animationRunning = brush.animationRunning;
             r.setColor = brush.setUniformValue("baseColor", "#00ff00");
             r.color = brush.uniformValue("baseColor");
             r.setOffset = brush.setUniformValue("offset", Qt.point(1, 2));
@@ -85,14 +85,14 @@ Item {
                 pausedBrush.setAnimationTime(1);
             }
             // The kept brush has the animation state of the previous paint
-            r.animationRunning = timeBrush.isAnimationRunning();
-            root.brushTime = timeBrush.animationTime();
-            timeBrush.setAnimationRunning(animate);
+            r.animationRunning = timeBrush.animationRunning;
+            root.brushTime = timeBrush.animationTime;
+            timeBrush.animationRunning = animate;
             // Brushes from the same file do not share the animation
             pausedBrush.setAnimationRunning(false);
-            r.pausedTime = pausedBrush.animationTime();
+            r.pausedTime = pausedBrush.animationTime;
             const created = ctx.createCustomBrush(":/brushes/TimeBrush.qcb");
-            r.created = [created.isAnimationRunning(), created.animationTime()];
+            r.created = [created.animationRunning, created.animationTime];
             ctx.fillStyle = pausedBrush;
             ctx.fillRect(0, 0, 10, 10);
             ctx.fillStyle = created;
@@ -112,6 +112,32 @@ Item {
             root.paintCount++;
             const ctx = getContext("2d");
             let r = {};
+            if (root.mode === "properties") {
+                // The setters of 6.12 and the properties
+                const linear = ctx.createLinearGradient(0, 0, 10, 0);
+                linear.setStartPosition(1, 2);
+                linear.setEndPosition(Qt.point(3, 4));
+                r.linear = [linear.startPosition, linear.endPosition];
+                linear.startPosition = Qt.point(5, 6);
+                r.linearChanged = linear.startPosition;
+                const shadow = ctx.createBoxShadow(0, 0, 10, 10);
+                shadow.setRadius(2);
+                shadow.blur = 3;
+                shadow.color = "red";
+                shadow.topLeftRadius = 4;
+                r.shadow = [shadow.radius, shadow.blur, shadow.color, shadow.topLeftRadius,
+                            shadow.boundingRect()];
+                const grid = ctx.createGridPattern(0, 0, 8, 8);
+                grid.cellSize = Qt.size(4, 5);
+                grid.lineColor = "blue";
+                r.grid = [grid.cellSize, grid.lineColor];
+                const brush = ctx.createCustomBrush(":/brushes/SolidBrush.qcb");
+                brush.animationRunning = true;
+                brush.animationTime = 2;
+                r.brush = [brush.animationRunning, brush.animationTime];
+                root.results = r;
+                return;
+            }
             if (root.mode === "styles") {
                 // The getters return the style in use, also after restore()
                 const brush = ctx.createCustomBrush(":/brushes/SolidBrush.qcb");
