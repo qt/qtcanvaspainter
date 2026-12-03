@@ -77,6 +77,8 @@ QT_BEGIN_NAMESPACE
     \li pathGroupCount
     \li cachedSubpathCount
     \li cachedPathVertexDataSize
+    \li pathGroupUploadSize
+    \li pathGroupBufferRebuildCount
     \endlist
 */
 

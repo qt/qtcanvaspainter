@@ -39,6 +39,7 @@ struct QCRHISamplerDesc;
 struct QCRHICall;
 struct QCRHIPath;
 struct QCRHICommonUniforms;
+struct QCRhiCachedPathGroup;
 class QCanvasPath;
 class QCanvasShaderProgram;
 
@@ -266,6 +267,7 @@ private:
     bool setupCustomCall(QCRHICall *call, const QCanvasCustomBrushPrivate *privBrush);
     void useProgram(const std::shared_ptr<const QCanvasShaderProgram> &program);
     bool strokeInputBases(const QCRHICall *call, int *vertexBase, int *distanceBase) const;
+    bool updatePathGroupBuffers(int group, QCRhiCachedPathGroup *cpg, QRhiResourceUpdateBatch *u);
     void releaseIdlePrograms();
 
     QCRHICommonUniforms *uniformPtr(int i) const;
@@ -317,6 +319,8 @@ private:
     int logFillTriCount = 0;
     int logStrokeTriCount = 0;
     int logTextTriCount = 0;
+    int logPathGroupUploadSize = 0;
+    int logPathGroupRebuildCount = 0;
 };
 
 Q_DECLARE_OPERATORS_FOR_FLAGS(QCPainterRhiRenderer::RenderFlags)
