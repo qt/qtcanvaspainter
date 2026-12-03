@@ -129,6 +129,8 @@ QT_BEGIN_NAMESPACE
     \li \c{float qc_coverage} - The coverage of the fragment: the
         antialiasing of fills and strokes, or the glyph alpha of text. The
         color is multiplied by it after \c main(), which can change it.
+    \li The stroke inputs, see \l{QCanvasCustomBrush#Brushes Along Strokes}
+        {Brushes Along Strokes}.
     \endlist
 
     The inputs are global variables, so the other functions of the shader can
@@ -164,6 +166,85 @@ QT_BEGIN_NAMESPACE
     position in the logical coordinates of the canvas instead, for patterns
     that stay in place on the canvas, and \c qc_canvasSize is the logical
     size of the canvas.
+
+    \section1 Brushes Along Strokes
+
+    When stroking, the shaders can use the position along the stroked path,
+    for example to draw dashes or to animate progress along a curve:
+
+    \code
+        #version 440
+
+        QC_BRUSH
+
+        uniform float progress = 0.5;
+
+        void main()
+        {
+            bool charged = qc_strokeDistance < progress * qc_strokeLength;
+            fragColor = charged ? vec4(0.2, 1.0, 0.6, 1.0) : vec4(0.2, 0.2, 0.2, 1.0);
+        }
+    \endcode
+
+    \c{float qc_strokeDistance} is the distance from the start of the
+    subpath, in the user space, and \c{float qc_strokeLength} is the length
+    of the subpath. The distance is negative in the start cap and larger than
+    the length in the end cap. Closed subpaths start from their first point.
+    For fills and text, both are zero. Under a skew or a non-uniform scale,
+    the distances in the caps and joins are approximate.
+
+    The shaders can also use the direction of the stroke and the position
+    across it, for example to map an image along the stroke:
+
+    \list
+    \li \c{vec2 qc_strokeTangent} is the unit direction of the stroke, in
+        the user space. In the caps, it is the direction of the line. At round and
+        bevel joins, it turns from the direction of one segment to the next.
+    \li \c{vec2 qc_strokeNormal} is the unit normal pointing to the
+        right-hand side of the direction.
+    \li \c{float qc_strokeAcross} is the position across the stroke, from -1 on
+        the left edge to 1 on the right edge, along the normal. It is
+        slightly beyond them in the antialiasing fringe. Under a skew or a
+        non-uniform scale, it is measured perpendicular to the stroke on the
+        canvas, so it is approximate along the normal.
+    \endlist
+
+    \code
+        #version 440
+
+        QC_BRUSH
+
+        uniform sampler2D ribbon;
+        uniform float tileLength = 64.0;
+
+        void main()
+        {
+            vec2 uv = vec2(qc_strokeDistance / tileLength, qc_strokeAcross * 0.5 + 0.5);
+            fragColor = texture(ribbon, uv);
+        }
+    \endcode
+
+    All of them follow the direction in which the path was drawn, also when
+    the winding of a subpath is changed for filling. For fills and text, the
+    tangent is (1, 0), the normal is (0, 1), and across is zero.
+
+    For plain dashes with caps, QCanvasPainter::setLineDash() is simpler.
+    With a dash pattern, the distance is measured along the whole subpath, so
+    that a brush continues over the dashes. On a closed subpath, the dash
+    that continues over the first point keeps counting past the length.
+
+    A custom vertex shader can use the stroke inputs too, as the values at
+    the vertex, for example to move the vertices more along the stroke.
+
+    The stroke inputs are calculated and passed only to the shaders that use
+    them. A custom vertex shader forwards them, as \l qt_add_canvas_brush
+    processes it together with the fragment shader. A vertex shader of
+    another brush forwards only the inputs of that brush. If the fragment
+    shader uses inputs that the vertex shader does not forward, a warning is
+    printed, isValid() returns \c false, and the brush is not drawn.
+
+    \note Dashes drawn by the shader do not get caps of their own: the line
+    caps and joins are those of the stroke.
 
     \section1 User Uniforms and Textures
 
@@ -326,7 +407,8 @@ QT_BEGIN_NAMESPACE
 
     Before \c main() of a vertex shader is called, \c{vec2 qc_position} is
     the position of the vertex in the user space, and \c main() can move it.
-    The inputs of the fragment shader are forwarded automatically.
+    The stroke inputs, such as \c qc_strokeDistance, have the values of the
+    vertex. The inputs of the fragment shader are forwarded automatically.
 
     \note Custom vertex shaders are less common. Most custom brushes use the
     built-in vertex shader in combination with a custom fragment shader.

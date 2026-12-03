@@ -143,10 +143,11 @@ int main(int argc, char **argv)
     QCommandLineOption vertexOutputOption("vertex-output"_L1, QObject::tr("Preprocessed vertex shader."), QObject::tr("filename"));
     QCommandLineOption metadataOutputOption("metadata-output"_L1, QObject::tr("Brush file (.qcb) to generate."), QObject::tr("filename"));
     QCommandLineOption headerOutputOption("header-output"_L1, QObject::tr("C++ brush class header to generate."), QObject::tr("filename"));
+    QCommandLineOption defineOption("define"_L1, QObject::tr("Define that the shaders are compiled with, NAME=value."), QObject::tr("define"));
     QCommandLineOption resourcePathOption("resource-path"_L1, QObject::tr("Resource path of the brush file, used by the generated class."), QObject::tr("path"));
     cmdLineParser.addOptions({ nameOption, fragmentOption, fragmentOutputOption, vertexOption,
                                vertexOutputOption, metadataOutputOption, headerOutputOption,
-                               resourcePathOption });
+                               resourcePathOption, defineOption });
 
     cmdLineParser.process(app);
 
@@ -164,6 +165,10 @@ int main(int argc, char **argv)
         }
 
         QCShaderPreprocessor preprocessor(getSnippet);
+        QByteArrayList defines;
+        for (const QString &define : cmdLineParser.values(defineOption))
+            defines.append(define.toUtf8());
+        preprocessor.setDefines(defines);
         if (!addStage(preprocessor, QCShaderPreprocessor::Stage::Fragment, cmdLineParser.value(fragmentOption)))
             return 1;
         if (hasVertex && !addStage(preprocessor, QCShaderPreprocessor::Stage::Vertex, cmdLineParser.value(vertexOption)))

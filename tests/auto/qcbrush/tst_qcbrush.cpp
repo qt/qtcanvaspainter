@@ -1501,6 +1501,9 @@ void tst_QCanvasBrush::testBrushFile()
     QVERIFY(brush.setUniformValue("center", QVariantList { 0.25, 0.75 }));
     QCOMPARE(brush.uniformValue("center"), QVariant(QVector2D(0.25f, 0.75f)));
 
+    // The stroke distance is not passed to brushes not using it
+    QVERIFY(!QCanvasCustomBrushPrivate::get(brush)->program->usesStrokeDistance());
+
     // Brush files are loaded once
     QCanvasCustomBrush brush2(QStringLiteral(":/brushes/LooseBrush.qcb"));
     QCOMPARE(QCanvasCustomBrushPrivate::get(brush)->program, QCanvasCustomBrushPrivate::get(brush2)->program);

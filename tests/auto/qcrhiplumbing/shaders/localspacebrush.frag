@@ -5,8 +5,13 @@
 
 QC_BRUSH
 
-// The position inside the bounds in red and green, the local x / 200 in blue
+// Fills: the position inside the bounds in red and green, the local x / 200
+// in blue. Strokes: the distance along the stroke / 200 in red, and the
+// x of the tangent in green.
 void main()
 {
-    fragColor = vec4(qc_objectPosition, qc_position.x / 200.0, 1.0);
+    if (qc_drawType == QC_DRAW_STROKE)
+        fragColor = vec4(qc_strokeDistance / 200.0, qc_strokeTangent.x, 0.0, 1.0);
+    else
+        fragColor = vec4(qc_objectPosition, qc_position.x / 200.0, 1.0);
 }

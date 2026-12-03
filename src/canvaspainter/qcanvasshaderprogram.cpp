@@ -385,6 +385,17 @@ void QCanvasShaderProgram::reflect(const QShader &shader, const char *stageName)
         }
     }
 
+    // The stroke inputs of customfrag.glsl and customvert.glsl, by name so
+    // that other inputs may use their locations. The frame needs the distance.
+    for (const QShaderDescription::InOutVariable &input : desc.inputVariables()) {
+        const bool frame =
+                input.name == "qc_strokeFrameData" || input.name == "qc_strokeFrameInput";
+        if (frame || input.name == "qc_strokeData" || input.name == "qc_strokeDistanceInput")
+            m_usesStrokeDistance = true;
+        if (frame)
+            m_usesStrokeFrame = true;
+    }
+
     for (const QShaderDescription::InOutVariable &sampler : desc.combinedImageSamplers()) {
         const int index = sampler.binding - FirstUserTextureBinding;
         if (index >= 0 && index < MaxUserTextures) {
@@ -447,6 +458,17 @@ void QCanvasShaderProgram::checkVertexOutputs()
         qWarning("%s: The vertex shader does not forward the clipping position. Build the "
                  "shaders with qt_add_canvas_brush().", className(m_kind));
         m_valid = false;
+        return;
+    }
+    for (const char *name : { "qc_strokeData", "qc_strokeFrameData" }) {
+        if (hasVariable(fragment.inputVariables(), name)
+            && !hasVariable(vertex.outputVariables(), name)) {
+            qWarning("%s: The fragment shader uses the stroke inputs, which the vertex shader "
+                     "does not forward. Build the shaders together with qt_add_canvas_brush().",
+                     className(m_kind));
+            m_valid = false;
+            return;
+        }
     }
 }
 

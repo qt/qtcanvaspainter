@@ -102,11 +102,19 @@ void QCPainterEngine::releaseUnusedResources()
     ctx.commands.squeeze();
     ctx.commandsData.squeeze();
     ctx.vertices.squeeze();
+    // Only needed between expandStroke() and renderStroke(), so can be
+    // cleared. Assigning {} would keep the allocation.
+    ctx.strokeDistances.clear();
+    ctx.strokeDistances.squeeze();
     ctx.paths.squeeze();
     ctx.points.squeeze();
     // Only needed between dashPaths() and expandStroke()
-    ctx.dashPaths = {};
-    ctx.dashPoints = {};
+    ctx.dashPaths.clear();
+    ctx.dashPaths.squeeze();
+    ctx.dashPoints.clear();
+    ctx.dashPoints.squeeze();
+    ctx.dashes.clear();
+    ctx.dashes.squeeze();
 }
 
 QCPainterEngine::QCPainterEngine()
@@ -969,30 +977,35 @@ void QCPainterEngine::stroke(QCanvasPath *maybePath, int pathGroup, bool cachedP
     // cached data that is used at all scales it is 1, as nothing in the data
     // is then sized in device pixels: there is no fringe and no round caps or
     // joins, and the tolerances don't depend on the scale it is made at first.
-    auto expandPaths = [&](float tolerancePixelSize) -> std::pair<QCPaths *, int> {
+    // strokeData is what custom brushes need, see QCStrokeData.
+    auto expandPaths = [&](float tolerancePixelSize, QCStrokeData strokeData) -> std::pair<QCPaths *, int> {
         commandsToPaths(tolerancePixelSize);
+        // The points of cached paths are not transformed, the others are
+        ctx.userLengths = QCUserLengths::make(state.transform, !usingPathCaching);
         if (!state.lineDash.isEmpty()) {
-            // The points of cached paths are not transformed, the others are
             if (dashPaths(!usingPathCaching, tolerancePixelSize, halfWidth)) {
-                expandStroke(ctx.dashPaths, ctx.dashPathsCount, ctx.dashPoints, halfWidth,
-                             state.lineCap, state.lineJoin, state.miterLimit, tolerancePixelSize);
+                expandStroke(ctx.dashPaths, ctx.dashPathsCount, ctx.dashPoints, ctx.dashes.constData(),
+                             halfWidth, state.lineCap, state.lineJoin, state.miterLimit, strokeData,
+                             tolerancePixelSize);
                 return { &ctx.dashPaths, ctx.dashPathsCount };
             }
         }
-        expandStroke(ctx.paths, ctx.pathsCount, ctx.points, halfWidth,
-                     state.lineCap, state.lineJoin, state.miterLimit, tolerancePixelSize);
+        expandStroke(ctx.paths, ctx.pathsCount, ctx.points, nullptr, halfWidth,
+                     state.lineCap, state.lineJoin, state.miterLimit, strokeData,
+                     tolerancePixelSize);
         return { &ctx.paths, ctx.pathsCount };
     };
 
     if (!usingPathCaching) {
-        const auto [paths, pathsCount] = expandPaths(1.0f);
+        const auto [paths, pathsCount] = expandPaths(1.0f, m_renderer->strokeDataNeeded(state));
         QCRhiUncachedPathDrawArgs args { *paths, pathsCount };
         m_renderer->renderStroke(strokePaint, state, strokeWidth, args, std::nullopt);
     } else {
         if (cachedPathUpdateRequired) {
             // See fill()
             const bool forScale = m_renderer->strokeCacheProps(state).scale != 0.0f;
-            const auto [paths, pathsCount] = expandPaths(forScale ? pixelSize : 1.0f);
+            const auto [paths, pathsCount] = expandPaths(forScale ? pixelSize : 1.0f,
+                                                         m_renderer->strokeDataNeeded(state, maybePath, pathGroup));
             QCRhiCachedPathDrawArgs args { maybePath, pathGroup, state.transform, { { *paths, pathsCount } } };
             m_renderer->renderStroke(strokePaint, state, strokeWidth, std::nullopt, args);
         } else {
@@ -1810,32 +1823,15 @@ bool QCPainterEngine::dashPaths(bool pointsTransformed, float pixelSize, float h
     if (!(patternLength > 0.0f && patternLength <= FLT_MAX))
         return false;
 
-    // The inverse of the linear part of the transform, which maps the segment
-    // directions to the user space. With a rotation and a uniform scale, all
-    // directions have the same scale, userScale.
-    float ia = 1.0f;
-    float ib = 0.0f;
-    float ic = 0.0f;
-    float id = 1.0f;
-    float userScale = 1.0f;
-    bool uniformScale = true;
     if (pointsTransformed) {
         const QTransform &t = state.transform;
         const double det = t.m11() * t.m22() - t.m12() * t.m21();
         // Collapsed, nothing to dash
         if (!(std::abs(det) > 1.0e-12 && qIsFinite(det)))
             return false;
-        uniformScale = (t.m11() == t.m22() && t.m12() == -t.m21())
-                       || (t.m11() == -t.m22() && t.m12() == t.m21());
-        if (uniformScale) {
-            userScale = float(1.0 / std::sqrt(std::abs(det)));
-        } else {
-            ia = float(t.m22() / det);
-            ib = float(-t.m12() / det);
-            ic = float(-t.m21() / det);
-            id = float(t.m11() / det);
-        }
     }
+    // Set for the same points by stroke()
+    const QCUserLengths &userLengths = ctx.userLengths;
 
     ctx.dashPointsCount = 0;
     ctx.dashPathsCount = 0;
@@ -1844,9 +1840,15 @@ bool QCPainterEngine::dashPaths(bool pointsTransformed, float pixelSize, float h
     int dashEndCount = 0;
     const bool skipEmptyDashes = state.lineCap == QCanvasPainter::LineCap::Butt;
 
-    auto beginDash = [this]() {
+    // distanceBase is the user space distance of the start of the dash along
+    // the subpath, see QCDash
+    auto beginDash = [this](float distanceBase) {
         if (ctx.dashPathsCount + 1 > ctx.dashPaths.size())
             ctx.dashPaths.resize((ctx.dashPathsCount + 1) + ctx.dashPaths.size() / 2);
+        if (ctx.dashes.size() < ctx.dashPaths.size())
+            ctx.dashes.resize(ctx.dashPaths.size());
+        // The subpath length is set when the subpath is done
+        ctx.dashes[ctx.dashPathsCount] = { distanceBase, 0.0f };
         QCPath &dash = ctx.dashPaths[ctx.dashPathsCount++];
         dash = {};
         dash.pointsOffset = ctx.dashPointsCount;
@@ -1923,6 +1925,10 @@ bool QCPainterEngine::dashPaths(bool pointsTransformed, float pixelSize, float h
             return ctx.points.at(path.pointsOffset + index);
         };
         const int segmentCount = path.isClosed ? n : n - 1;
+        // The dashes of the subpath get its user space length at the end
+        const int firstDash = ctx.dashPathsCount;
+        // The user space distance of the current segment start along the subpath
+        float segmentStart = 0.0f;
 
         // Find the dash at the start, with the offset
         float phase = startPhase;
@@ -1948,7 +1954,7 @@ bool QCPainterEngine::dashPaths(bool pointsTransformed, float pixelSize, float h
         if (inHead)
             head.append(start);
         else if (on) {
-            beginDash();
+            beginDash(0.0f);
             addPoint(start.x, start.y, PointCorner);
         }
 
@@ -1970,12 +1976,7 @@ bool QCPainterEngine::dashPaths(bool pointsTransformed, float pixelSize, float h
                 length = b.len;
             }
             // The distance of the points for a distance in the user space
-            float toPoints = 1.0f / userScale;
-            if (!uniformScale) {
-                const float ux = ia * dx + ic * dy;
-                const float uy = ib * dx + id * dy;
-                toPoints = 1.0f / std::sqrt(ux * ux + uy * uy);
-            }
+            const float toPoints = 1.0f / userLengths.factor(dx, dy);
             // The length in the user space
             const float segmentLength = length / toPoints;
             float t = 0.0f;
@@ -1999,7 +2000,7 @@ bool QCPainterEngine::dashPaths(bool pointsTransformed, float pixelSize, float h
                         endDash(dx, dy);
                     }
                 } else {
-                    beginDash();
+                    beginDash(segmentStart + t);
                     addPoint(x, y, PointCorner);
                 }
                 index = (index + 1) % pattern.size();
@@ -2007,6 +2008,7 @@ bool QCPainterEngine::dashPaths(bool pointsTransformed, float pixelSize, float h
                 remaining = pattern[index];
             }
             remaining -= segmentLength - t;
+            segmentStart += segmentLength;
             if (on) {
                 // The segment end is a point of the dash, keeping its flags
                 // for the joins
@@ -2021,22 +2023,26 @@ bool QCPainterEngine::dashPaths(bool pointsTransformed, float pixelSize, float h
         if (inHead) {
             // A dash covers the whole closed subpath. Like in the HTML canvas,
             // it is not joined at the start point, but has caps there.
-            beginDash();
+            beginDash(0.0f);
             for (const QCPoint &pt : std::as_const(head))
                 addPoint(pt.x, pt.y, pt.flags);
             endDash(dx, dy);
+            for (int d = firstDash; d < ctx.dashPathsCount; ++d)
+                ctx.dashes[d].subpathLength = segmentStart;
             continue;
         }
         if (collectHead) {
             // Join the head to the last dash, or make it a dash of its own
             if (!on)
-                beginDash();
+                beginDash(0.0f);
             for (qsizetype h = on ? 1 : 0; h < head.size(); ++h)
                 addPoint(head.at(h).x, head.at(h).y, head.at(h).flags);
             endDash(dx, dy);
         } else if (on) {
             endDash(dx, dy);
         }
+        for (int d = firstDash; d < ctx.dashPathsCount; ++d)
+            ctx.dashes[d].subpathLength = segmentStart;
     }
 
     // Segment directions and lengths, like in commandsToPaths()
@@ -2403,10 +2409,15 @@ void QCPainterEngine::expandFill(float pixelSize, bool evenOdd)
 }
 
 // Join and cap calculations are customized version based on NanoVG (https://github.com/memononen/nanovg)
-void QCPainterEngine::expandStroke(QCPaths &paths, int pathsCount, QCPoints &points,
+// Unless strokeData is None, also fills ctx.strokeDistances for custom
+// brushes using the stroke distance or frame. dashes is indexed like paths
+// when they are dashes, otherwise nullptr.
+void QCPainterEngine::expandStroke(QCPaths &paths, int pathsCount, QCPoints &points, const QCDash *dashes,
                                    float w, QCanvasPainter::LineCap cap, QCanvasPainter::LineJoin join,
-                                   float miterLimit, float pixelSize)
+                                   float miterLimit, QCStrokeData strokeData, float pixelSize)
 {
+    const bool withDistances = strokeData != QCStrokeData::None;
+    const bool withFrames = strokeData == QCStrokeData::Frames;
     // On entry w is half of stroke width and on return half of stroke width + aa.
     // Both and pixelSize, the size of a device pixel, are in the units of the points.
     const float aa = (m_renderer->testFlag(QCPainterRhiRenderer::Antialiasing) ? state.antialias : 0.0f)
@@ -2434,9 +2445,99 @@ void QCPainterEngine::expandStroke(QCPaths &paths, int pathsCount, QCPoints &poi
                 vertsCount += (3 + 3) * 2;
             }
         }
+        // Miter corners get a second pair of vertices for the outgoing segment
+        if (withDistances)
+            vertsCount += path.pointsCount * 2;
     }
     // And ensure we have enough available
     ensureVertices(vertsCount);
+    ctx.strokeData = strokeData;
+    // Indexed like the vertices, but only up to those of this stroke
+    if (withDistances && ctx.strokeDistances.size() < ctx.verticesCount + vertsCount)
+        ctx.strokeDistances.resize(ctx.verticesCount + vertsCount);
+
+    // Across is 1 at the edges of the stroke, without the antialiasing, and
+    // on the right-hand side in the user space
+    const QCUserLengths &userLengths = ctx.userLengths;
+    const float halfWidth = w - aa * 0.5f;
+    const float invHalfWidth = (halfWidth > 0.0f ? 1.0f / halfWidth : 0.0f) * userLengths.handedness;
+
+    // Assigns the user space distance along the subpath to the vertices from
+    // fromVertex to toVertex, projected on the tangent (tx, ty) at p in the
+    // user space, at distance base (a zero tangent for the inside of joins).
+    auto assignDistances = [this, withDistances, &userLengths](int fromVertex, int toVertex,
+                                                               float base, const QCPoint &p,
+                                                               float tx, float ty) {
+        if (!withDistances)
+            return;
+        userLengths.map(&tx, &ty);
+        const float len = std::sqrt(tx * tx + ty * ty);
+        if (len > 0.0f) {
+            tx /= len;
+            ty /= len;
+        }
+        for (int v = fromVertex; v < toVertex; ++v) {
+            const QCVertex &vtx = ctx.vertices.at(v);
+            float dx = vtx.x - p.x;
+            float dy = vtx.y - p.y;
+            userLengths.map(&dx, &dy);
+            ctx.strokeDistances[v].distance = base + dx * tx + dy * ty;
+        }
+    };
+    // Sets the unit tangent (tx, ty) of vertex v, and its position across the
+    // stroke centered at p
+    auto setFrame = [&](int v, const QCPoint &p, float tx, float ty) {
+        const QCVertex &vtx = ctx.vertices.at(v);
+        QCStrokeFrame &f = ctx.strokeDistances[v];
+        f.tx = tx;
+        f.ty = ty;
+        f.across = ((vtx.x - p.x) * -ty + (vtx.y - p.y) * tx) * invHalfWidth;
+    };
+    // The tangents of a join at p1, turning from the incoming segment to the
+    // outgoing one. The first and last vertex pairs belong to the segments.
+    auto setJoinFrames = [&](int fromVertex, const QCPoint &p0, const QCPoint &p1) {
+        const int count = ctx.verticesCount - fromVertex;
+        // The direction in the middle of the join
+        float mx = p0.dx + p1.dx;
+        float my = p0.dy + p1.dy;
+        if (normalizePoint(&mx, &my) < 1.0e-3f) {
+            // Turning back, towards the inside of the turn
+            const float side = (p1.flags & PointLeft) ? 1.0f : -1.0f;
+            mx = side * p0.dy;
+            my = -side * p0.dx;
+        }
+        for (int k = 0; k < count; ++k) {
+            const int v = fromVertex + k;
+            if (k < 2) {
+                setFrame(v, p1, p0.dx, p0.dy);
+            } else if (k >= count - 2) {
+                setFrame(v, p1, p1.dx, p1.dy);
+            } else {
+                // Perpendicular to the radius, in the direction of the join
+                const QCVertex &vtx = ctx.vertices.at(v);
+                float rx = vtx.x - p1.x;
+                float ry = vtx.y - p1.y;
+                if (normalizePoint(&rx, &ry) < 1.0e-4f) {
+                    // At p1, the radius of the other vertex of the pair
+                    const QCVertex &other = ctx.vertices.at(fromVertex + (k ^ 1));
+                    rx = other.x - p1.x;
+                    ry = other.y - p1.y;
+                    if (normalizePoint(&rx, &ry) < 1.0e-4f) {
+                        rx = -my;
+                        ry = mx;
+                    }
+                }
+                float tx = ry;
+                float ty = -rx;
+                if (tx * mx + ty * my < 0.0f) {
+                    tx = -tx;
+                    ty = -ty;
+                }
+                setFrame(v, p1, tx, ty);
+            }
+        }
+    };
+    QVarLengthArray<float, 256> pointDistances;
 
     float u0 = 0.0f;
     float u1 = 1.0f;
@@ -2454,9 +2555,26 @@ void QCPainterEngine::expandStroke(QCPaths &paths, int pathsCount, QCPoints &poi
         // Default to looping
         int startPoint = 0;
         int endPoint = path.pointsCount;
-        int p0Index = path.pointsOffset + path.pointsCount - 1;
+        // A reversed closed path keeps its first point first, see
+        // QCPath::isReversed, so the distances along the path can be
+        // mirrored to the drawing direction.
+        const int n = std::max(path.pointsCount, 1);
+        int p0Index = path.pointsOffset + n - 1;
         int p1Index = path.pointsOffset;
         const int loopIndex = ctx.verticesCount;
+
+        // Distances of the points from the first point of the loop
+        float pathLength = 0.0f;
+        if (withDistances)
+            pointDistances.resize(n);
+        for (int j = 0; withDistances && j < n; ++j) {
+            pointDistances[j] = pathLength;
+            if (j < n - 1 || path.isClosed) {
+                const QCPoint &pt = points.at(path.pointsOffset + j);
+                pathLength += pt.len * userLengths.factor(pt.dx, pt.dy);
+            }
+        }
+
         if (!path.isClosed) {
             // Not looping, so add start cap
             startPoint = 1;
@@ -2469,18 +2587,23 @@ void QCPainterEngine::expandStroke(QCPaths &paths, int pathsCount, QCPoints &poi
             float dx = p1.x - p0.x;
             float dy = p1.y - p0.y;
             normalizePoint(&dx, &dy);
+            const int capStart = ctx.verticesCount;
             if (cap == QCanvasPainter::LineCap::Butt)
                 addButtCapStart(p0, dx, dy, w, -aa * 0.5f, aa, u0, u1);
             else if (cap == QCanvasPainter::LineCap::Square)
                 addButtCapStart(p0, dx, dy, w, w - aa, aa, u0, u1);
             else if (cap == QCanvasPainter::LineCap::Round)
                 addRoundCapStart(p0, dx, dy, w, roundDivs, u0, u1);
+            assignDistances(capStart, ctx.verticesCount, 0.0f, p0, dx, dy);
+            for (int v = capStart; withFrames && v < ctx.verticesCount; ++v)
+                setFrame(v, p0, dx, dy);
         }
 
         for (int j = startPoint; j < endPoint; ++j) {
             // Add joins
             const QCPoint &p0 = points[p0Index];
             const QCPoint &p1 = points[p1Index];
+            const int joinStart = ctx.verticesCount;
             if (p1.flags & (PointBevel | PointInnerBevel)) {
                 if (join == QCanvasPainter::LineJoin::Round) {
                     addRoundJoin(p0, p1, w, w, u0, u1, roundDivs);
@@ -2490,16 +2613,61 @@ void QCPainterEngine::expandStroke(QCPaths &paths, int pathsCount, QCPoints &poi
             } else {
                 addVert(p1.x + (p1.dmx * w), p1.y + (p1.dmy * w), u0, 1.0f);
                 addVert(p1.x - (p1.dmx * w), p1.y - (p1.dmy * w), u1, 1.0f);
+                if (withDistances && (p1.flags & PointCorner)) {
+                    // The same vertices again, for the distances and the
+                    // tangent of the outgoing segment. The triangles between
+                    // them are degenerate.
+                    addVert(p1.x + (p1.dmx * w), p1.y + (p1.dmy * w), u0, 1.0f);
+                    addVert(p1.x - (p1.dmx * w), p1.y - (p1.dmy * w), u1, 1.0f);
+                }
             }
-            p0Index = path.pointsOffset + j;
-            p1Index = p0Index + 1;
+            if (withDistances) {
+                // The first and last vertex pairs of a join end the incoming
+                // segment and start the outgoing one. Their distances follow
+                // the segments, so that they interpolate evenly along them.
+                const float base = pointDistances.at(p1Index - path.pointsOffset);
+                const int joinEnd = ctx.verticesCount;
+                if (joinEnd - joinStart == 2) {
+                    // A point on a curve
+                    assignDistances(joinStart, joinEnd, base, p1, 0.0f, 0.0f);
+                } else {
+                    assignDistances(joinStart, joinStart + 2, base, p1, p0.dx, p0.dy);
+                    assignDistances(joinStart + 2, joinEnd - 2, base, p1, 0.0f, 0.0f);
+                    assignDistances(joinEnd - 2, joinEnd, base, p1, p1.dx, p1.dy);
+                }
+            }
+            if (withFrames) {
+                if (ctx.verticesCount - joinStart == 2) {
+                    // A point on a curve, between the directions of the segments
+                    float tx = p0.dx + p1.dx;
+                    float ty = p0.dy + p1.dy;
+                    if (normalizePoint(&tx, &ty) < 1.0e-3f) {
+                        tx = p1.dx;
+                        ty = p1.dy;
+                    }
+                    setFrame(joinStart, p1, tx, ty);
+                    setFrame(joinStart + 1, p1, tx, ty);
+                } else {
+                    setJoinFrames(joinStart, p0, p1);
+                }
+            }
+            p0Index = p1Index;
+            p1Index = path.pointsOffset + (p1Index - path.pointsOffset + 1) % n;
         }
 
         if (path.isClosed) {
-            // Loop the stroke
+            // Loop the stroke, ending at the full length
             const auto &verts = ctx.vertices;
+            const int loopStart = ctx.verticesCount;
             addVert(verts.at(loopIndex).x, verts.at(loopIndex).y, u0, 1.0f);
             addVert(verts.at(loopIndex + 1).x, verts.at(loopIndex + 1).y, u1, 1.0f);
+            for (int v = loopStart; withDistances && v < ctx.verticesCount; ++v) {
+                // The start of the loop, which ends the last segment
+                const QCStrokeFrame &start = ctx.strokeDistances.at(loopIndex + v - loopStart);
+                if (withFrames)
+                    ctx.strokeDistances[v] = start;
+                ctx.strokeDistances[v].distance = pathLength + start.distance;
+            }
         } else {
             // Add end cap
             const QCPoint &p0 = points[p0Index];
@@ -2507,14 +2675,36 @@ void QCPainterEngine::expandStroke(QCPaths &paths, int pathsCount, QCPoints &poi
             float dx = p1.x - p0.x;
             float dy = p1.y - p0.y;
             normalizePoint(&dx, &dy);
+            const int capStart = ctx.verticesCount;
             if (cap == QCanvasPainter::LineCap::Butt)
                 addButtCapEnd(p1, dx, dy, w, -aa * 0.5f, aa, u0, u1);
             else if (cap == QCanvasPainter::LineCap::Square)
                 addButtCapEnd(p1, dx, dy, w, w - aa, aa, u0, u1);
             else if (cap == QCanvasPainter::LineCap::Round)
                 addRoundCapEnd(p1, dx, dy, w, roundDivs, u0, u1);
+            assignDistances(capStart, ctx.verticesCount, pathLength, p1, dx, dy);
+            for (int v = capStart; withFrames && v < ctx.verticesCount; ++v)
+                setFrame(v, p1, dx, dy);
         }
         path.strokeCount = ctx.verticesCount - path.strokeOffset;
+        if (withDistances) {
+            const float distanceBase = dashes ? dashes[i].distanceBase : 0.0f;
+            const float subpathLength = dashes ? dashes[i].subpathLength : pathLength;
+            for (int v = path.strokeOffset; v < ctx.verticesCount; ++v) {
+                QCStrokeFrame &d = ctx.strokeDistances[v];
+                // In the drawing order
+                if (path.isReversed) {
+                    d.distance = pathLength - d.distance;
+                    if (withFrames) {
+                        d.tx = -d.tx;
+                        d.ty = -d.ty;
+                        d.across = -d.across;
+                    }
+                }
+                d.distance += distanceBase;
+                d.length = subpathLength;
+            }
+        }
     }
 }
 

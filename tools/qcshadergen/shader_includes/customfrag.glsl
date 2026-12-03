@@ -15,6 +15,16 @@ layout(location = 1) in vec2 qc_fragCoord;
 layout(location = 2) in vec2 qc_clipCoord;
 layout(location = 0) out vec4 fragColor;
 
+// The position along the stroked subpath, defined by qcshadergen when the
+// shaders use qc_strokeDistance or qc_strokeLength, or the stroke frame.
+#if defined(QC_STROKE_FRAME) && !defined(QC_STROKE_DISTANCE)
+#define QC_STROKE_DISTANCE
+#endif
+#ifdef QC_STROKE_DISTANCE
+// Distance and length
+layout(location = 3) in vec2 qc_strokeData;
+#endif
+
 // Custom brushes use binding 1. The block name is versioned, it must match
 // with QCanvasShaderProgram::BrushCommonUniformBlockName. Shaders baked
 // against it must keep working, so additions only replace reserved fields.
@@ -48,12 +58,33 @@ layout(std140, binding = 1) uniform qcCustomBrushCommonV1 {
     vec4 qc_reserved1[3];
 };
 
-// The inputs of the brush, set before main() is called. The positions are
-// in the user space, unless noted otherwise.
+// The direction of the stroke and the position across it, defined by
+// qcshadergen when the shaders use qc_strokeTangent, qc_strokeNormal or
+// qc_strokeAcross
+#ifdef QC_STROKE_FRAME
+// Tangent, and the position across the stroke
+layout(location = 4) in vec3 qc_strokeFrameData;
+#endif
+
+// The inputs of the brush, set before main() is called. The positions and
+// distances are in the user space, unless noted otherwise.
 vec2 qc_position;          // of the fragment
 vec2 qc_canvasPosition;    // in the logical coordinates of the canvas
 vec2 qc_objectPosition;    // inside qc_bounds, (0, 0) top-left, (1, 1) bottom-right
 vec2 qc_size;              // of qc_bounds
+// Distance from the start of the subpath, negative in the start cap and
+// larger than qc_strokeLength in the end cap. Zero for fills and text.
+float qc_strokeDistance;
+float qc_strokeLength;     // of the stroked subpath, zero for fills and text
+// Unit direction of the stroke, (1, 0) for fills and text
+vec2 qc_strokeTangent;
+// Unit normal pointing to the right-hand side of the direction, (0, 1) for
+// fills and text
+vec2 qc_strokeNormal;
+// Position across the stroke, from -1 on the left edge to 1 on the right
+// edge, along qc_strokeNormal. Slightly beyond in the antialiasing fringe.
+// Zero for fills and text.
+float qc_strokeAcross;
 // The coverage of the fragment: the antialiasing of fills and strokes, or
 // the glyph alpha of text. main() can change it, the color is multiplied by
 // it afterwards.
@@ -107,6 +138,26 @@ void main()
             + qc_origins.zw;
     qc_size = qc_bounds.zw;
     qc_objectPosition = (qc_position - qc_bounds.xy) / max(qc_bounds.zw, vec2(1.0e-5));
+#ifdef QC_STROKE_DISTANCE
+    qc_strokeDistance = qc_strokeData.x;
+    qc_strokeLength = qc_strokeData.y;
+#else
+    qc_strokeDistance = 0.0;
+    qc_strokeLength = 0.0;
+#endif
+#ifdef QC_STROKE_FRAME
+    // The tangent is a unit vector before the transform. After it, its length
+    // depends on the scale, so it is scaled to a known magnitude first.
+    const vec2 tangent = mat2(qc_localAxes.xy, qc_localAxes.zw) * qc_strokeFrameData.xy;
+    const float magnitude = max(abs(tangent.x), abs(tangent.y));
+    qc_strokeTangent = length(qc_strokeFrameData.xy) > 1.0e-3 && magnitude > 0.0
+            ? normalize(tangent / magnitude) : vec2(1.0, 0.0);
+    qc_strokeAcross = qc_strokeFrameData.z;
+#else
+    qc_strokeTangent = vec2(1.0, 0.0);
+    qc_strokeAcross = 0.0;
+#endif
+    qc_strokeNormal = vec2(-qc_strokeTangent.y, qc_strokeTangent.x);
     qc_coverage = qc_drawType == QC_DRAW_TEXT ? qc_sdfFontAlpha() : qc_antialiasingAlpha();
     fragColor = vec4(0.0);
 

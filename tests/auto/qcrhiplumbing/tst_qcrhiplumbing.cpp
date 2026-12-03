@@ -107,12 +107,35 @@ private slots:
     void customBrushRender();
     void canvasBrushRender_data();
     void canvasBrushRender();
+    void strokeDistanceRender_data();
+    void strokeDistanceRender();
+    void strokeDistanceAtJoins_data();
+    void strokeDistanceAtJoins();
+    void strokeDistanceInDefines_data();
+    void strokeDistanceInDefines();
+    void strokeDistanceTransformed_data();
+    void strokeDistanceTransformed();
+    void strokeTangentAtLargeScale_data();
+    void strokeTangentAtLargeScale();
+    void strokeDistanceDashes_data();
+    void strokeDistanceDashes();
+    void strokeDataRebuiltInFrame_data();
+    void strokeDataRebuiltInFrame();
+    void strokeInputsInVertexShader_data();
+    void strokeInputsInVertexShader();
     void movedFillStencil_data();
     void movedFillStencil();
     void movedShapeClip_data();
     void movedShapeClip();
     void clearRectWithCustomBrush_data();
     void clearRectWithCustomBrush();
+    void strokeFrameRender_data();
+    void strokeFrameRender();
+    void strokeFrameMirrored_data();
+    void strokeFrameMirrored();
+    void strokeFrameStreams();
+    void strokeFrameOverhead_data();
+    void strokeFrameOverhead();
     void multiPathRender_data();
     void multiPathRender();
     void cachedPathVariantsUpdate_data();
@@ -2162,6 +2185,1275 @@ void tst_CanvasRhiRendering::canvasBrushRender()
     QVERIFY(testColor(image, 850, 700, Qt::green));
 }
 
+void tst_CanvasRhiRendering::strokeDistanceRender_data()
+{
+    rhiTestData();
+}
+
+// Custom brush using the position along the stroke
+void tst_CanvasRhiRendering::strokeDistanceRender()
+{
+    QFETCH(QRhi::Implementation, impl);
+    QFETCH(QRhiInitParams *, initParams);
+
+    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
+    if (!rhi)
+        QSKIP("Failed to create QRhi, skip");
+
+    RenderTargetPtr rt = createRenderTarget(rhi.get());
+    QVERIFY(rt);
+
+    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
+    QCanvasPainter *painter = factory->create(rhi.get());
+    QVERIFY(painter);
+    QCanvasRhiPaintDriver *pd = factory->paintDriver();
+
+    QCanvasCustomBrush brush(QStringLiteral(":/brushes/SplitBrush.qcb"));
+    QVERIFY(brush.isValid());
+
+    // Polyline with a corner, 400 long, halfway at the corner
+    QCanvasPath polyline;
+    polyline.moveTo(100, 300);
+    polyline.lineTo(300, 300);
+    polyline.lineTo(300, 500);
+
+    // Non-convex fill through a path group
+    QCanvasPath pathWithHole;
+    pathWithHole.rect(1000, 100, 200, 200);
+    pathWithHole.setPathWinding(QCanvasPainter::PathWinding::ClockWise);
+    pathWithHole.circle(1100, 200, 20);
+
+    QRhiCommandBuffer *cb;
+    rhi->beginOffscreenFrame(&cb);
+    pd->resetForNewFrame();
+    pd->beginPaint(cb, rt->rt);
+    painter->setStrokeStyle(brush);
+    painter->setFillStyle(brush);
+    painter->setLineWidth(20);
+
+    // Straight line
+    painter->beginPath();
+    painter->moveTo(100, 100);
+    painter->lineTo(500, 100);
+    painter->stroke();
+
+    // Polyline, uncached and cached
+    painter->beginPath();
+    painter->addPath(polyline);
+    painter->stroke();
+    painter->translate(300, 0);
+    // Cached first without the distances, which the brush then needs
+    painter->setStrokeStyle(Qt::blue);
+    painter->stroke(polyline, 1);
+    painter->setStrokeStyle(brush);
+    painter->stroke(polyline, 1);
+    painter->resetTransform();
+
+    // Closed path, 800 long, starting from the top-left corner
+    painter->beginPath();
+    painter->moveTo(700, 100);
+    painter->lineTo(900, 100);
+    painter->lineTo(900, 300);
+    painter->lineTo(700, 300);
+    painter->closePath();
+    painter->stroke();
+
+    // The same in the other direction, only one of them gets reversed by
+    // the winding enforcement
+    painter->beginPath();
+    painter->moveTo(1000, 400);
+    painter->lineTo(1000, 600);
+    painter->lineTo(1200, 600);
+    painter->lineTo(1200, 400);
+    painter->closePath();
+    painter->stroke();
+
+    // High quality stroking uses the stencil
+    painter->save();
+    painter->setHighQualityStroking(true);
+    painter->beginPath();
+    painter->moveTo(500, 680);
+    painter->lineTo(900, 680);
+    painter->stroke();
+    painter->restore();
+
+    // Fills have no stroke distance
+    painter->fillRect(100, 600, 100, 100);
+    painter->fill(pathWithHole, 2);
+
+    pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
+    cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
+    pd->renderPaint();
+    cb->endPass();
+    rhi->endOffscreenFrame();
+
+    if (impl == QRhi::Null)
+        return;
+
+    const QImage image = imageFromReadback(rhi.get(), rt->tex);
+    QVERIFY(testColor(image, 150, 100, Qt::red));
+    QVERIFY(testColor(image, 450, 100, Qt::green));
+    // Uncached polyline
+    QVERIFY(testColor(image, 150, 300, Qt::red));
+    QVERIFY(testColor(image, 280, 300, Qt::red));
+    QVERIFY(testColor(image, 300, 450, Qt::green));
+    // Cached polyline
+    QVERIFY(testColor(image, 450, 300, Qt::red));
+    QVERIFY(testColor(image, 600, 450, Qt::green));
+    // Closed path
+    QVERIFY(testColor(image, 800, 100, Qt::red));
+    QVERIFY(testColor(image, 900, 200, Qt::red));
+    QVERIFY(testColor(image, 800, 300, Qt::green));
+    QVERIFY(testColor(image, 700, 200, Qt::green));
+    QVERIFY(testColor(image, 1000, 500, Qt::red));
+    QVERIFY(testColor(image, 1100, 600, Qt::red));
+    QVERIFY(testColor(image, 1200, 500, Qt::green));
+    QVERIFY(testColor(image, 1100, 400, Qt::green));
+    // High quality stroke
+    QVERIFY(testColor(image, 550, 680, Qt::red));
+    QVERIFY(testColor(image, 850, 680, Qt::green));
+    // Fills
+    QVERIFY(testColor(image, 150, 650, Qt::green));
+    QVERIFY(testColor(image, 1050, 200, Qt::green));
+    QVERIFY(testColor(image, 1100, 200, Qt::black));
+}
+
+void tst_CanvasRhiRendering::strokeDataRebuiltInFrame_data()
+{
+    rhiTestData();
+}
+
+// A cached stroke is rebuilt with the stroke inputs when a later brush of
+// the frame needs them. The earlier calls of the frame keep drawing their
+// data, also with other paths in the group.
+void tst_CanvasRhiRendering::strokeDataRebuiltInFrame()
+{
+    QFETCH(QRhi::Implementation, impl);
+    QFETCH(QRhiInitParams *, initParams);
+
+    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
+    if (!rhi)
+        QSKIP("Failed to create QRhi, skip");
+
+    RenderTargetPtr rt = createRenderTarget(rhi.get());
+    QVERIFY(rt);
+
+    QCanvasPath line;
+    line.moveTo(100, 100);
+    line.lineTo(500, 100);
+    QCanvasPath polyline;
+    polyline.moveTo(100, 300);
+    polyline.lineTo(300, 300);
+    polyline.lineTo(300, 500);
+
+    // The distances only, and the whole frame
+    for (const QString &file : { QStringLiteral(":/brushes/SplitBrush.qcb"),
+                                 QStringLiteral(":/brushes/FrameBrush.qcb") }) {
+        std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
+        QCanvasPainter *painter = factory->create(rhi.get());
+        QVERIFY(painter);
+        QCanvasRhiPaintDriver *pd = factory->paintDriver();
+        QCanvasCustomBrush brush(file);
+        QVERIFY(brush.isValid());
+
+        QRhiCommandBuffer *cb;
+        rhi->beginOffscreenFrame(&cb);
+        pd->resetForNewFrame();
+        pd->beginPaint(cb, rt->rt);
+        painter->setLineWidth(20);
+        painter->setStrokeStyle(Qt::green);
+        painter->stroke(line, 1);
+        painter->setStrokeStyle(Qt::blue);
+        painter->stroke(polyline, 1);
+        painter->translate(600, 0);
+        painter->setStrokeStyle(brush);
+        painter->stroke(polyline, 1);
+        pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
+        cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
+        pd->renderPaint();
+        cb->endPass();
+        rhi->endOffscreenFrame();
+
+        if (impl == QRhi::Null)
+            continue;
+
+        const QImage image = imageFromReadback(rhi.get(), rt->tex);
+        QVERIFY(testColor(image, 300, 100, Qt::green));
+        QVERIFY(testColor(image, 200, 300, Qt::blue));
+        QVERIFY(testColor(image, 300, 400, Qt::blue));
+        QVERIFY(testColor(image, 150, 200, Qt::black));
+        // The brush stroke
+        QVERIFY(!testColor(image, 800, 300, Qt::black, false));
+        QVERIFY(!testColor(image, 900, 400, Qt::black, false));
+    }
+}
+
+void tst_CanvasRhiRendering::strokeInputsInVertexShader_data()
+{
+    rhiTestData();
+}
+
+// A custom vertex shader can use the stroke inputs too
+void tst_CanvasRhiRendering::strokeInputsInVertexShader()
+{
+    QFETCH(QRhi::Implementation, impl);
+    QFETCH(QRhiInitParams *, initParams);
+
+    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
+    if (!rhi)
+        QSKIP("Failed to create QRhi, skip");
+
+    RenderTargetPtr rt = createRenderTarget(rhi.get());
+    QVERIFY(rt);
+
+    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
+    QCanvasPainter *painter = factory->create(rhi.get());
+    QVERIFY(painter);
+    QCanvasRhiPaintDriver *pd = factory->paintDriver();
+
+    // Moves the stroke down by its length and widens it to 40
+    QCanvasCustomBrush brush(QStringLiteral(":/brushes/StrokeInputsVertexBrush.qcb"));
+    QVERIFY(brush.isValid());
+
+    QCanvasPath line;
+    line.moveTo(700, 100);
+    line.lineTo(1100, 100);
+
+    QRhiCommandBuffer *cb;
+    rhi->beginOffscreenFrame(&cb);
+    pd->resetForNewFrame();
+    pd->beginPaint(cb, rt->rt);
+    // Vertices without the stroke inputs before the strokes
+    painter->setFillStyle(Qt::blue);
+    painter->fillRect(1200, 600, 50, 50);
+    painter->setLineWidth(20);
+    painter->setStrokeStyle(brush);
+    painter->beginPath();
+    painter->moveTo(100, 100);
+    painter->lineTo(500, 100);
+    painter->stroke();
+    painter->stroke(line, 1);
+    pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
+    cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
+    pd->renderPaint();
+    cb->endPass();
+    rhi->endOffscreenFrame();
+
+    if (impl == QRhi::Null)
+        return;
+
+    const QImage image = imageFromReadback(rhi.get(), rt->tex);
+    QVERIFY(testColor(image, 1225, 625, Qt::blue));
+    for (int x : { 100, 700 }) {
+        QVERIFY(testColor(image, x + 100, 100, Qt::black));
+        QVERIFY(testColor(image, x + 50, 515, Qt::red));
+        QVERIFY(testColor(image, x + 50, 485, Qt::red));
+        QVERIFY(testColor(image, x + 350, 515, Qt::green));
+        QVERIFY(testColor(image, x + 350, 485, Qt::green));
+    }
+}
+
+void tst_CanvasRhiRendering::movedFillStencil_data()
+{
+    rhiTestData();
+}
+
+// A custom vertex shader moving a part of a concave fill outside its bounds
+// does not leave stencil bits behind for the next even-odd fill
+void tst_CanvasRhiRendering::movedFillStencil()
+{
+    QFETCH(QRhi::Implementation, impl);
+    QFETCH(QRhiInitParams *, initParams);
+
+    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
+    if (!rhi)
+        QSKIP("Failed to create QRhi, skip");
+
+    RenderTargetPtr rt = createRenderTarget(rhi.get());
+    QVERIFY(rt);
+
+    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
+    QCanvasPainter *painter = factory->create(rhi.get());
+    QVERIFY(painter);
+    QCanvasRhiPaintDriver *pd = factory->paintDriver();
+
+    // Moves the notch vertex at y 150 down to y 550, below the bounds
+    QCanvasCustomBrush brush(QStringLiteral(":/brushes/MoveBrush.qcb"));
+    QVERIFY(brush.isValid());
+    QVERIFY(brush.setUniformValue("offset", QPointF(0, 400)));
+    QVERIFY(brush.setUniformValue("bandY", QPointF(140, 160)));
+
+    QCanvasPath notched;
+    notched.moveTo(100, 100);
+    notched.lineTo(300, 100);
+    notched.lineTo(300, 300);
+    notched.lineTo(200, 150);
+    notched.lineTo(100, 300);
+    notched.closePath();
+
+    // A frame with a hole over the moved part
+    QCanvasPath frame;
+    frame.rect(150, 400, 250, 200);
+    frame.rect(190, 430, 40, 40);
+
+    QRhiCommandBuffer *cb;
+    rhi->beginOffscreenFrame(&cb);
+    pd->resetForNewFrame();
+    pd->beginPaint(cb, rt->rt);
+    painter->setFillStyle(brush);
+    painter->fill(notched);
+    painter->setFillStyle(Qt::red);
+    painter->fill(frame, QCanvasPainter::FillRule::EvenOdd);
+    pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
+    cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
+    pd->renderPaint();
+    cb->endPass();
+    rhi->endOffscreenFrame();
+
+    if (impl == QRhi::Null)
+        return;
+
+    const QImage image = imageFromReadback(rhi.get(), rt->tex);
+    QVERIFY(testColor(image, 200, 120, Qt::green));
+    // The moved part, seen through the hole
+    QVERIFY(testColor(image, 210, 450, Qt::green));
+    QVERIFY(testColor(image, 170, 550, Qt::red));
+    QVERIFY(testColor(image, 350, 500, Qt::red));
+}
+
+void tst_CanvasRhiRendering::movedShapeClip_data()
+{
+    rhiTestData();
+}
+
+// The clipping applies to the shape moved by a custom vertex shader
+void tst_CanvasRhiRendering::movedShapeClip()
+{
+    QFETCH(QRhi::Implementation, impl);
+    QFETCH(QRhiInitParams *, initParams);
+
+    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
+    if (!rhi)
+        QSKIP("Failed to create QRhi, skip");
+
+    RenderTargetPtr rt = createRenderTarget(rhi.get());
+    QVERIFY(rt);
+
+    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
+    QCanvasPainter *painter = factory->create(rhi.get());
+    QVERIFY(painter);
+    QCanvasRhiPaintDriver *pd = factory->paintDriver();
+
+    QCanvasCustomBrush brush(QStringLiteral(":/brushes/MoveBrush.qcb"));
+    QVERIFY(brush.isValid());
+    QVERIFY(brush.setUniformValue("offset", QPointF(500, -300)));
+
+    QRhiCommandBuffer *cb;
+    rhi->beginOffscreenFrame(&cb);
+    pd->resetForNewFrame();
+    pd->beginPaint(cb, rt->rt);
+    painter->translate(650, 250);
+    painter->rotate(0.3);
+    painter->setClipRect(-60, -60, 120, 120);
+    painter->resetTransform();
+    painter->setFillStyle(brush);
+    // Outside the clip, moved to 550, 150 - 750, 350
+    painter->fillRect(50, 450, 200, 200);
+    pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
+    cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
+    pd->renderPaint();
+    cb->endPass();
+    rhi->endOffscreenFrame();
+
+    if (impl == QRhi::Null)
+        return;
+
+    const QImage image = imageFromReadback(rhi.get(), rt->tex);
+    QVERIFY(testColor(image, 650, 250, Qt::green));
+    QVERIFY(testColor(image, 560, 160, Qt::black));
+    QVERIFY(testColor(image, 150, 550, Qt::black));
+}
+
+void tst_CanvasRhiRendering::clearRectWithCustomBrush_data()
+{
+    rhiTestData();
+}
+
+// clearRect clears also when the fill style is a custom brush
+void tst_CanvasRhiRendering::clearRectWithCustomBrush()
+{
+    QFETCH(QRhi::Implementation, impl);
+    QFETCH(QRhiInitParams *, initParams);
+
+    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
+    if (!rhi)
+        QSKIP("Failed to create QRhi, skip");
+
+    RenderTargetPtr rt = createRenderTarget(rhi.get());
+    QVERIFY(rt);
+
+    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
+    QCanvasPainter *painter = factory->create(rhi.get());
+    QVERIFY(painter);
+    QCanvasRhiPaintDriver *pd = factory->paintDriver();
+
+    QCanvasCustomBrush brush(QStringLiteral(":/brushes/MoveBrush.qcb"));
+    QVERIFY(brush.isValid());
+
+    QRhiCommandBuffer *cb;
+    rhi->beginOffscreenFrame(&cb);
+    pd->resetForNewFrame();
+    pd->beginPaint(cb, rt->rt);
+    painter->setFillStyle(Qt::blue);
+    painter->fillRect(0, 0, 1000, 400);
+    painter->setFillStyle(QCanvasCustomBrush());
+    painter->clearRect(100, 100, 100, 100);
+    painter->setFillStyle(brush);
+    painter->clearRect(500, 100, 100, 100);
+    pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
+    cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
+    pd->renderPaint();
+    cb->endPass();
+    rhi->endOffscreenFrame();
+
+    if (impl == QRhi::Null)
+        return;
+
+    const QImage image = imageFromReadback(rhi.get(), rt->tex);
+    QVERIFY(testColor(image, 150, 150, Qt::transparent));
+    QVERIFY(testColor(image, 550, 150, Qt::transparent));
+    QVERIFY(testColor(image, 350, 150, Qt::blue));
+}
+
+void tst_CanvasRhiRendering::strokeDistanceAtJoins_data()
+{
+    rhiTestData();
+}
+
+// The distances interpolate evenly along the segments ending at a join
+void tst_CanvasRhiRendering::strokeDistanceAtJoins()
+{
+    QFETCH(QRhi::Implementation, impl);
+    QFETCH(QRhiInitParams *, initParams);
+
+    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
+    if (!rhi)
+        QSKIP("Failed to create QRhi, skip");
+
+    RenderTargetPtr rt = createRenderTarget(rhi.get());
+    QVERIFY(rt);
+
+    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
+    QCanvasPainter *painter = factory->create(rhi.get());
+    QVERIFY(painter);
+    QCanvasRhiPaintDriver *pd = factory->paintDriver();
+
+    // Red until the distance 100, at the middle of the first segment
+    QCanvasCustomBrush brush(QStringLiteral(":/brushes/SplitBrush.qcb"));
+    QVERIFY(brush.isValid());
+    QVERIFY(brush.setUniformValue("split", 0.25f));
+
+    QCanvasPath corner;
+    corner.moveTo(100, 100);
+    corner.lineTo(300, 100);
+    corner.lineTo(300, 300);
+
+    const QCanvasPainter::LineJoin joins[] = { QCanvasPainter::LineJoin::Miter,
+                                               QCanvasPainter::LineJoin::Bevel,
+                                               QCanvasPainter::LineJoin::Round };
+    QRhiCommandBuffer *cb;
+    rhi->beginOffscreenFrame(&cb);
+    pd->resetForNewFrame();
+    pd->beginPaint(cb, rt->rt);
+    painter->setStrokeStyle(brush);
+    painter->setLineWidth(80);
+    for (int i = 0; i < 3; ++i) {
+        painter->setLineJoin(joins[i]);
+        // Uncached and cached
+        painter->translate(350 * i, 0);
+        painter->beginPath();
+        painter->addPath(corner);
+        painter->stroke();
+        painter->translate(0, 320);
+        painter->stroke(corner, i + 1);
+        painter->resetTransform();
+    }
+    pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
+    cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
+    pd->renderPaint();
+    cb->endPass();
+    rhi->endOffscreenFrame();
+
+    if (impl == QRhi::Null)
+        return;
+
+    const QImage image = imageFromReadback(rhi.get(), rt->tex);
+    for (int i = 0; i < 3; ++i) {
+        for (int y : { 100, 420 }) {
+            const int x = 350 * i;
+            QVERIFY(testColor(image, x + 190, y, Qt::red));
+            QVERIFY(testColor(image, x + 210, y, Qt::green));
+            QVERIFY(testColor(image, x + 300, y + 100, Qt::green));
+        }
+    }
+}
+
+void tst_CanvasRhiRendering::strokeDistanceInDefines_data()
+{
+    rhiTestData();
+}
+
+// A brush using the stroke distance through the DEFINES or token pasting gets
+// the distances
+void tst_CanvasRhiRendering::strokeDistanceInDefines()
+{
+    QFETCH(QRhi::Implementation, impl);
+    QFETCH(QRhiInitParams *, initParams);
+
+    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
+    if (!rhi)
+        QSKIP("Failed to create QRhi, skip");
+
+    RenderTargetPtr rt = createRenderTarget(rhi.get());
+    QVERIFY(rt);
+
+    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
+    QCanvasPainter *painter = factory->create(rhi.get());
+    QVERIFY(painter);
+    QCanvasRhiPaintDriver *pd = factory->paintDriver();
+
+    QCanvasCustomBrush brush(QStringLiteral(":/brushes/DefineBrush.qcb"));
+    QVERIFY(brush.isValid());
+    QCanvasCustomBrush pasteBrush(QStringLiteral(":/brushes/PasteBrush.qcb"));
+    QVERIFY(pasteBrush.isValid());
+
+    QRhiCommandBuffer *cb;
+    rhi->beginOffscreenFrame(&cb);
+    pd->resetForNewFrame();
+    pd->beginPaint(cb, rt->rt);
+    painter->setStrokeStyle(brush);
+    painter->setLineWidth(20);
+    painter->beginPath();
+    painter->moveTo(100, 100);
+    painter->lineTo(500, 100);
+    painter->stroke();
+    painter->setStrokeStyle(pasteBrush);
+    painter->beginPath();
+    painter->moveTo(100, 200);
+    painter->lineTo(500, 200);
+    painter->stroke();
+    pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
+    cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
+    pd->renderPaint();
+    cb->endPass();
+    rhi->endOffscreenFrame();
+
+    if (impl == QRhi::Null)
+        return;
+
+    const QImage image = imageFromReadback(rhi.get(), rt->tex);
+    QVERIFY(testColor(image, 190, 100, Qt::red));
+    QVERIFY(testColor(image, 210, 100, Qt::green));
+    QVERIFY(testColor(image, 190, 200, Qt::red));
+    QVERIFY(testColor(image, 210, 200, Qt::green));
+}
+
+void tst_CanvasRhiRendering::strokeDistanceTransformed_data()
+{
+    rhiTestData();
+}
+
+// The distances are in the user space, also with non-uniform and tiny scales
+void tst_CanvasRhiRendering::strokeDistanceTransformed()
+{
+    QFETCH(QRhi::Implementation, impl);
+    QFETCH(QRhiInitParams *, initParams);
+
+    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
+    if (!rhi)
+        QSKIP("Failed to create QRhi, skip");
+
+    RenderTargetPtr rt = createRenderTarget(rhi.get());
+    QVERIFY(rt);
+
+    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
+    QCanvasPainter *painter = factory->create(rhi.get());
+    QVERIFY(painter);
+    QCanvasRhiPaintDriver *pd = factory->paintDriver();
+
+    const QCanvasCustomBrush splitBrush(QStringLiteral(":/brushes/SplitBrush.qcb"));
+    QVERIFY(splitBrush.isValid());
+    const QCanvasCustomBrush defineBrush(QStringLiteral(":/brushes/DefineBrush.qcb"));
+    QVERIFY(defineBrush.isValid());
+
+    QCanvasPath diagonal;
+    diagonal.moveTo(0, 0);
+    diagonal.lineTo(200, 200);
+
+    QRhiCommandBuffer *cb;
+    rhi->beginOffscreenFrame(&cb);
+    pd->resetForNewFrame();
+    pd->beginPaint(cb, rt->rt);
+    painter->setStrokeStyle(splitBrush);
+    painter->setLineWidth(40);
+    // Halfway at (100, 100), where the line x + y = 200 crosses it in the
+    // user space, uncached and cached
+    painter->translate(100, 100);
+    painter->scale(2, 1);
+    painter->beginPath();
+    painter->addPath(diagonal);
+    painter->stroke();
+    painter->resetTransform();
+    painter->translate(600, 100);
+    painter->scale(2, 1);
+    painter->stroke(diagonal, 1);
+    painter->resetTransform();
+
+    // Red for the first 100 user units, much less than a pixel
+    const float tiny = 5.0e-7f;
+    painter->setStrokeStyle(defineBrush);
+    painter->translate(100, 500);
+    painter->scale(tiny, tiny);
+    painter->setLineWidth(20 / tiny);
+    painter->beginPath();
+    painter->moveTo(0, 0);
+    painter->lineTo(400 / tiny, 0);
+    painter->stroke();
+    pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
+    cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
+    pd->renderPaint();
+    cb->endPass();
+    rhi->endOffscreenFrame();
+
+    if (impl == QRhi::Null)
+        return;
+
+    const QImage image = imageFromReadback(rhi.get(), rt->tex);
+    for (int x : { 100, 600 }) {
+        // At the user space points (96, 109) and (104, 91)
+        QVERIFY(testColor(image, x + 192, 100 + 109, Qt::green));
+        QVERIFY(testColor(image, x + 208, 100 + 91, Qt::red));
+    }
+    QVERIFY(testColor(image, 150, 500, Qt::green));
+}
+
+void tst_CanvasRhiRendering::strokeTangentAtLargeScale_data()
+{
+    rhiTestData();
+}
+
+// The tangent keeps its direction also when the transform scales it to tiny
+// lengths in the user space
+void tst_CanvasRhiRendering::strokeTangentAtLargeScale()
+{
+    QFETCH(QRhi::Implementation, impl);
+    QFETCH(QRhiInitParams *, initParams);
+
+    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
+    if (!rhi)
+        QSKIP("Failed to create QRhi, skip");
+
+    RenderTargetPtr rt = createRenderTarget(rhi.get());
+    QVERIFY(rt);
+
+    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
+    QCanvasPainter *painter = factory->create(rhi.get());
+    QVERIFY(painter);
+    QCanvasRhiPaintDriver *pd = factory->paintDriver();
+
+    QCanvasCustomBrush brush(QStringLiteral(":/brushes/FrameBrush.qcb"));
+    QVERIFY(brush.isValid());
+
+    constexpr float scale = 2.0e6f;
+    QRhiCommandBuffer *cb;
+    rhi->beginOffscreenFrame(&cb);
+    pd->resetForNewFrame();
+    pd->beginPaint(cb, rt->rt);
+    painter->setStrokeStyle(brush);
+    painter->scale(scale);
+    painter->setLineWidth(20 / scale);
+    // Downwards, the tangent (0, 1)
+    painter->beginPath();
+    painter->moveTo(150 / scale, 100 / scale);
+    painter->lineTo(150 / scale, 300 / scale);
+    painter->stroke();
+    pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
+    cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
+    pd->renderPaint();
+    cb->endPass();
+    rhi->endOffscreenFrame();
+
+    if (impl == QRhi::Null)
+        return;
+
+    const QImage image = imageFromReadback(rhi.get(), rt->tex);
+    const QRgb c = image.pixel(150, 200);
+    QVERIFY2(qAbs(qRed(c) - 128) <= 3 && qGreen(c) >= 252,
+             qPrintable(QColor(c).name()));
+}
+
+void tst_CanvasRhiRendering::strokeDistanceDashes_data()
+{
+    rhiTestData();
+}
+
+// With a dash pattern, the distance runs along the whole subpath, in the
+// drawing order. The dash continuing over the first point of a closed
+// subpath counts past the length.
+void tst_CanvasRhiRendering::strokeDistanceDashes()
+{
+    QFETCH(QRhi::Implementation, impl);
+    QFETCH(QRhiInitParams *, initParams);
+
+    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
+    if (!rhi)
+        QSKIP("Failed to create QRhi, skip");
+
+    RenderTargetPtr rt = createRenderTarget(rhi.get());
+    QVERIFY(rt);
+
+    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
+    QCanvasPainter *painter = factory->create(rhi.get());
+    QVERIFY(painter);
+    QCanvasRhiPaintDriver *pd = factory->paintDriver();
+
+    // Red before the middle of the subpath, green after it
+    QCanvasCustomBrush brush(QStringLiteral(":/brushes/SplitBrush.qcb"));
+    QVERIFY(brush.isValid());
+
+    // 400 long, dashes at 0-60, 100-160, 200-260 and 300-360
+    QCanvasPath line;
+    line.moveTo(100, 100);
+    line.lineTo(500, 100);
+
+    QRhiCommandBuffer *cb;
+    rhi->beginOffscreenFrame(&cb);
+    pd->resetForNewFrame();
+    pd->beginPaint(cb, rt->rt);
+    painter->setStrokeStyle(brush);
+    painter->setLineWidth(20);
+
+    // Uncached, cached, and scaled by 0.5 with the pattern in the user space
+    painter->setLineDash({ 60, 40 });
+    painter->stroke(line);
+    painter->translate(0, 100);
+    painter->stroke(line, 1);
+    painter->resetTransform();
+    painter->translate(100, 300);
+    painter->scale(0.5);
+    painter->translate(-100, -100);
+    painter->stroke(line);
+    painter->resetTransform();
+
+    // Closed, 600 long, with dashes at 0-100, 200-400 and 500-600, the last
+    // continuing over the first point to 700. In both directions, only one of
+    // them is reversed for the winding.
+    painter->setLineDash({ 200, 100 });
+    painter->setLineDashOffset(100);
+    painter->beginPath();
+    painter->moveTo(700, 400);
+    painter->lineTo(900, 400);
+    painter->lineTo(900, 500);
+    painter->lineTo(700, 500);
+    painter->closePath();
+    painter->stroke();
+    painter->beginPath();
+    painter->moveTo(1000, 400);
+    painter->lineTo(1000, 500);
+    painter->lineTo(1200, 500);
+    painter->lineTo(1200, 400);
+    painter->closePath();
+    painter->stroke();
+
+    pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
+    cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
+    pd->renderPaint();
+    cb->endPass();
+    rhi->endOffscreenFrame();
+
+    if (impl == QRhi::Null)
+        return;
+
+    const QImage image = imageFromReadback(rhi.get(), rt->tex);
+    // In the second half of each dash, which a distance starting from each
+    // dash would make green
+    for (const int y : { 100, 200 }) {
+        QVERIFY(testColor(image, 150, y, Qt::red));
+        QVERIFY(testColor(image, 250, y, Qt::red));
+        QVERIFY(testColor(image, 350, y, Qt::green));
+        QVERIFY(testColor(image, 450, y, Qt::green));
+        QVERIFY(testColor(image, 180, y, Qt::black));
+    }
+    // Scaled: the line is from 100 to 300 at y 300
+    QVERIFY(testColor(image, 125, 300, Qt::red));
+    QVERIFY(testColor(image, 175, 300, Qt::red));
+    QVERIFY(testColor(image, 225, 300, Qt::green));
+    QVERIFY(testColor(image, 275, 300, Qt::green));
+    QVERIFY(testColor(image, 140, 300, Qt::black));
+
+    // Closed: the first dash continues the last one, past the length
+    QVERIFY(testColor(image, 750, 400, Qt::green));
+    QVERIFY(testColor(image, 850, 400, Qt::black));
+    QVERIFY(testColor(image, 900, 450, Qt::red));
+    QVERIFY(testColor(image, 850, 500, Qt::green));
+    QVERIFY(testColor(image, 750, 500, Qt::black));
+    QVERIFY(testColor(image, 700, 450, Qt::green));
+    QVERIFY(testColor(image, 1000, 450, Qt::green));
+    QVERIFY(testColor(image, 1050, 500, Qt::black));
+    QVERIFY(testColor(image, 1150, 500, Qt::red));
+    QVERIFY(testColor(image, 1200, 450, Qt::green));
+    QVERIFY(testColor(image, 1150, 400, Qt::black));
+    QVERIFY(testColor(image, 1050, 400, Qt::green));
+}
+
+void tst_CanvasRhiRendering::strokeFrameRender_data()
+{
+    rhiTestData();
+}
+
+// Compares the tangent and across written by framebrush.frag in mode 0,
+// or the normal in mode 1 (with across 0).
+static bool testFrame(const QImage &image, int x, int y, float tx, float ty, float across,
+                      float tolerance = 0.05f)
+{
+    const QRgb c = image.pixel(x, y);
+    const float gotTx = qRed(c) / 255.0f * 2.0f - 1.0f;
+    const float gotTy = qGreen(c) / 255.0f * 2.0f - 1.0f;
+    const float gotAcross = qBlue(c) / 255.0f * 2.0f - 1.0f;
+    const bool result = qAbs(gotTx - tx) <= tolerance && qAbs(gotTy - ty) <= tolerance
+            && qAbs(gotAcross - across) <= tolerance;
+    if (!result) {
+        qWarning() << "Frame mismatch at" << x << "," << y << ": got" << gotTx << gotTy << gotAcross
+                   << "expected" << tx << ty << across;
+    }
+    return result;
+}
+
+// Compares the area of rect with the area moved by dx
+static bool testSameArea(const QImage &image, const QRect &rect, int dx)
+{
+    const int maxFuzz = 3;
+    for (int y = rect.top(); y <= rect.bottom(); y += 2) {
+        for (int x = rect.left(); x <= rect.right(); x += 2) {
+            const QRgb c1 = image.pixel(x, y);
+            const QRgb c2 = image.pixel(x + dx, y);
+            if (qAbs(qRed(c1) - qRed(c2)) > maxFuzz || qAbs(qGreen(c1) - qGreen(c2)) > maxFuzz
+                || qAbs(qBlue(c1) - qBlue(c2)) > maxFuzz) {
+                qWarning() << "Area mismatch at" << x << "," << y << ": got" << QColor(c2)
+                           << "expected" << QColor(c1);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Custom brushes using the direction of the stroke and the position across it
+void tst_CanvasRhiRendering::strokeFrameRender()
+{
+    QFETCH(QRhi::Implementation, impl);
+    QFETCH(QRhiInitParams *, initParams);
+
+    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
+    if (!rhi)
+        QSKIP("Failed to create QRhi, skip");
+
+    RenderTargetPtr rt = createRenderTarget(rhi.get());
+    QVERIFY(rt);
+
+    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
+    QCanvasPainter *painter = factory->create(rhi.get());
+    QVERIFY(painter);
+    QCanvasRhiPaintDriver *pd = factory->paintDriver();
+
+    QCanvasCustomBrush brush(QStringLiteral(":/brushes/FrameBrush.qcb"));
+    QVERIFY(brush.isValid());
+    QCanvasCustomBrush normalBrush(QStringLiteral(":/brushes/FrameBrush.qcb"));
+    QVERIFY(normalBrush.setUniformValue("mode", 1));
+    QCanvasCustomBrush tileBrush(QStringLiteral(":/brushes/FrameBrush.qcb"));
+    QVERIFY(tileBrush.setUniformValue("mode", 2));
+    QCanvasCustomBrush vertexBrush(QStringLiteral(":/brushes/FrameVertexBrush.qcb"));
+    QVERIFY(vertexBrush.isValid());
+    QCanvasCustomBrush acrossBrush(QStringLiteral(":/brushes/AcrossBrush.qcb"));
+    QVERIFY(acrossBrush.isValid());
+
+    // Closed rect drawn counter-clockwise on the screen, cached
+    QCanvasPath rect2;
+    rect2.moveTo(1000, 160);
+    rect2.lineTo(1000, 300);
+    rect2.lineTo(1200, 300);
+    rect2.lineTo(1200, 160);
+    rect2.closePath();
+
+    QRhiCommandBuffer *cb;
+    rhi->beginOffscreenFrame(&cb);
+    pd->resetForNewFrame();
+    pd->beginPaint(cb, rt->rt);
+    painter->setLineWidth(40);
+    painter->setStrokeStyle(brush);
+    painter->setFillStyle(brush);
+
+    // Straight lines
+    painter->beginPath();
+    painter->moveTo(100, 40);
+    painter->lineTo(500, 40);
+    painter->stroke();
+    painter->setStrokeStyle(normalBrush);
+    painter->beginPath();
+    painter->moveTo(700, 40);
+    painter->lineTo(1100, 40);
+    painter->stroke();
+    painter->setStrokeStyle(vertexBrush);
+    painter->beginPath();
+    painter->moveTo(100, 100);
+    painter->lineTo(500, 100);
+    painter->stroke();
+    painter->setStrokeStyle(acrossBrush);
+    painter->beginPath();
+    painter->moveTo(700, 100);
+    painter->lineTo(1100, 100);
+    painter->stroke();
+    painter->setStrokeStyle(brush);
+
+    // Round and square caps
+    painter->setLineCap(QCanvasPainter::LineCap::Round);
+    painter->beginPath();
+    painter->moveTo(100, 160);
+    painter->lineTo(300, 160);
+    painter->stroke();
+    painter->setLineCap(QCanvasPainter::LineCap::Square);
+    painter->beginPath();
+    painter->moveTo(400, 160);
+    painter->lineTo(600, 160);
+    painter->stroke();
+    painter->setLineCap(QCanvasPainter::LineCap::Butt);
+
+    // Miter and round joins
+    painter->setLineJoin(QCanvasPainter::LineJoin::Miter);
+    painter->beginPath();
+    painter->moveTo(100, 240);
+    painter->lineTo(300, 240);
+    painter->lineTo(300, 440);
+    painter->stroke();
+    painter->setLineJoin(QCanvasPainter::LineJoin::Round);
+    painter->beginPath();
+    painter->moveTo(400, 240);
+    painter->lineTo(600, 240);
+    painter->lineTo(600, 440);
+    painter->stroke();
+    painter->setLineJoin(QCanvasPainter::LineJoin::Miter);
+
+    // Bezier, symmetric around x = 300
+    painter->beginPath();
+    painter->moveTo(100, 680);
+    painter->bezierCurveTo(100, 480, 500, 480, 500, 680);
+    painter->stroke();
+
+    // Closed rects drawn in both directions, only one of them gets reversed
+    // by the winding enforcement
+    painter->beginPath();
+    painter->moveTo(700, 160);
+    painter->lineTo(900, 160);
+    painter->lineTo(900, 300);
+    painter->lineTo(700, 300);
+    painter->closePath();
+    painter->stroke();
+    // Cached first without the frame, which the brush then needs
+    painter->setStrokeStyle(Qt::blue);
+    painter->stroke(rect2, 1);
+    painter->setStrokeStyle(brush);
+    painter->stroke(rect2, 1);
+
+    // The same rounded rects with both windings, one of them gets reversed
+    for (const auto winding : { QCanvasPainter::PathWinding::CounterClockWise,
+                                QCanvasPainter::PathWinding::ClockWise }) {
+        const int x = winding == QCanvasPainter::PathWinding::ClockWise ? 1000 : 700;
+        painter->setStrokeStyle(brush);
+        painter->beginPath();
+        painter->roundRect(x, 360, 200, 140, 30);
+        painter->setPathWinding(winding);
+        painter->stroke();
+        painter->setStrokeStyle(tileBrush);
+        painter->beginPath();
+        painter->roundRect(x, 540, 200, 140, 30);
+        painter->setPathWinding(winding);
+        painter->stroke();
+    }
+
+    // Fills have the default frame
+    painter->fillRect(1220, 20, 50, 50);
+
+    pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
+    cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
+    pd->renderPaint();
+    cb->endPass();
+    rhi->endOffscreenFrame();
+
+    if (impl == QRhi::Null)
+        return;
+
+    const QImage image = imageFromReadback(rhi.get(), rt->tex);
+    // Straight line, the left side is up
+    QVERIFY(testFrame(image, 300, 40, 1, 0, 0));
+    QVERIFY(testFrame(image, 300, 30, 1, 0, -0.5f));
+    QVERIFY(testFrame(image, 300, 50, 1, 0, 0.5f));
+    // The normal points to the right-hand side
+    QVERIFY(testFrame(image, 900, 40, 0, 1, 0));
+    // Forwarded by a custom vertex shader
+    QVERIFY(testFrame(image, 300, 90, 1, 0, -0.5f));
+    QVERIFY(testFrame(image, 300, 110, 1, 0, 0.5f));
+    // Only across used, -0.475 and 0.525 at the centers of the pixels
+    QVERIFY(qAbs(qRed(image.pixel(900, 90)) - 67) <= 2);
+    QVERIFY(qAbs(qRed(image.pixel(900, 110)) - 194) <= 2);
+
+    // Caps have the direction of the line and the position across it
+    QVERIFY(testFrame(image, 90, 150, 1, 0, -0.5f));
+    QVERIFY(testFrame(image, 310, 170, 1, 0, 0.5f));
+    QVERIFY(testFrame(image, 390, 150, 1, 0, -0.5f));
+    QVERIFY(testFrame(image, 610, 170, 1, 0, 0.5f));
+
+    // Miter join, the segments keep their directions up to the corner
+    QVERIFY(testFrame(image, 200, 240, 1, 0, 0));
+    QVERIFY(testFrame(image, 290, 235, 1, 0, -0.25f));
+    QVERIFY(testFrame(image, 310, 255, 0, 1, -0.5f));
+    QVERIFY(testFrame(image, 300, 340, 0, 1, 0));
+    QVERIFY(testFrame(image, 310, 340, 0, 1, -0.5f));
+    // Round join, turning on the arc
+    QVERIFY(testFrame(image, 500, 240, 1, 0, 0));
+    QVERIFY(testFrame(image, 610, 229, 0.7071f, 0.7071f, -0.742f, 0.06f));
+    QVERIFY(testFrame(image, 600, 340, 0, 1, 0));
+
+    // Bezier, at t = 0.5 and t = 0.25
+    QVERIFY(testFrame(image, 300, 530, 1, 0, 0));
+    QVERIFY(testFrame(image, 300, 520, 1, 0, -0.5f));
+    QVERIFY(testFrame(image, 300, 540, 1, 0, 0.5f));
+    QVERIFY(testFrame(image, 162, 567, 0.832f, -0.555f, 0));
+
+    // Closed rects, following the drawing direction
+    QVERIFY(testFrame(image, 800, 160, 1, 0, 0));
+    QVERIFY(testFrame(image, 800, 150, 1, 0, -0.5f));
+    QVERIFY(testFrame(image, 690, 230, 0, -1, -0.5f));
+    QVERIFY(testFrame(image, 1100, 160, -1, 0, 0));
+    QVERIFY(testFrame(image, 1100, 150, -1, 0, 0.5f));
+    QVERIFY(testFrame(image, 990, 230, 0, 1, 0.5f));
+
+    // Rounded rects are the same with both windings, and the outside is on
+    // the left of the drawing direction
+    QVERIFY(testSameArea(image, QRect(678, 338, 244, 184), 300));
+    QVERIFY(testSameArea(image, QRect(678, 518, 244, 184), 300));
+    const QRgb top = image.pixel(800, 350);
+    QVERIFY(qAbs(qRed(top) - 128) > 100);
+    QVERIFY((qRed(top) > 128) == (qBlue(top) < 128));
+
+    // Fills
+    QVERIFY(testFrame(image, 1245, 45, 1, 0, 0));
+}
+
+void tst_CanvasRhiRendering::strokeFrameMirrored_data()
+{
+    rhiTestData();
+}
+
+// Under a mirroring transform, across is along the normal in the user space,
+// also for the uncached paths, whose points are mirrored
+void tst_CanvasRhiRendering::strokeFrameMirrored()
+{
+    QFETCH(QRhi::Implementation, impl);
+    QFETCH(QRhiInitParams *, initParams);
+
+    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
+    if (!rhi)
+        QSKIP("Failed to create QRhi, skip");
+
+    RenderTargetPtr rt = createRenderTarget(rhi.get());
+    QVERIFY(rt);
+
+    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
+    QCanvasPainter *painter = factory->create(rhi.get());
+    QVERIFY(painter);
+    QCanvasRhiPaintDriver *pd = factory->paintDriver();
+
+    QCanvasCustomBrush brush(QStringLiteral(":/brushes/FrameBrush.qcb"));
+    QVERIFY(brush.isValid());
+    QCanvasPath line;
+    line.moveTo(0, 0);
+    line.lineTo(400, 0);
+
+    QRhiCommandBuffer *cb;
+    rhi->beginOffscreenFrame(&cb);
+    pd->resetForNewFrame();
+    pd->beginPaint(cb, rt->rt);
+    painter->setLineWidth(40);
+    painter->setStrokeStyle(brush);
+    // y up
+    painter->translate(100, 200);
+    painter->scale(1, -1);
+    painter->beginPath();
+    painter->addPath(line);
+    painter->stroke();
+
+    pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
+    cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
+    pd->renderPaint();
+    cb->endPass();
+    rhi->endOffscreenFrame();
+
+    if (impl == QRhi::Null)
+        return;
+
+    const QImage image = imageFromReadback(rhi.get(), rt->tex);
+    // The user space normal (0, 1) points up on the screen
+    QVERIFY(testFrame(image, 300, 200, 1, 0, 0));
+    QVERIFY(testFrame(image, 300, 190, 1, 0, 0.5f));
+    QVERIFY(testFrame(image, 300, 210, 1, 0, -0.5f));
+}
+
+// Only the brushes using the stroke distance or frame get the second vertex
+// stream: the distance and length at location 2, the tangent and across at 3.
+// The fragment shaders get them at 3 and 4, after the clipping position at 2.
+void tst_CanvasRhiRendering::strokeFrameStreams()
+{
+    QCOMPARE(sizeof(QCStrokeFrame), 5 * sizeof(float));
+    QCOMPARE(offsetof(QCStrokeFrame, distance), size_t(0));
+    QCOMPARE(offsetof(QCStrokeFrame, length), sizeof(float));
+    QCOMPARE(offsetof(QCStrokeFrame, tx), 2 * sizeof(float));
+    QCOMPARE(offsetof(QCStrokeFrame, ty), 3 * sizeof(float));
+    QCOMPARE(offsetof(QCStrokeFrame, across), 4 * sizeof(float));
+
+    auto usesStream = [](const QString &file) {
+        const QCanvasCustomBrush brush(file);
+        return brush.isValid() && QCanvasCustomBrushPrivate::get(brush)->program->usesStrokeDistance();
+    };
+    QVERIFY(usesStream(QStringLiteral(":/brushes/FrameBrush.qcb")));
+    QVERIFY(usesStream(QStringLiteral(":/brushes/FrameVertexBrush.qcb")));
+    QVERIFY(usesStream(QStringLiteral(":/brushes/AcrossBrush.qcb")));
+    QVERIFY(usesStream(QStringLiteral(":/brushes/SplitBrush.qcb")));
+    QVERIFY(!usesStream(QStringLiteral(":/brushes/FunctionBrush.qcb")));
+    // Not scanned through token pasting, so it may use them
+    QVERIFY(usesStream(QStringLiteral(":/brushes/PasteBrush.qcb")));
+
+    // The brushes using only the distance do not need the frame
+    auto usesFrame = [](const QString &file) {
+        const QCanvasCustomBrush brush(file);
+        return brush.isValid() && QCanvasCustomBrushPrivate::get(brush)->program->usesStrokeFrame();
+    };
+    QVERIFY(usesFrame(QStringLiteral(":/brushes/FrameBrush.qcb")));
+    QVERIFY(usesFrame(QStringLiteral(":/brushes/FrameVertexBrush.qcb")));
+    QVERIFY(usesFrame(QStringLiteral(":/brushes/AcrossBrush.qcb")));
+    QVERIFY(!usesFrame(QStringLiteral(":/brushes/SplitBrush.qcb")));
+    QVERIFY(!usesFrame(QStringLiteral(":/brushes/FunctionBrush.qcb")));
+
+    auto locations = [](const QShader &shader) {
+        QSet<int> result;
+        for (const QShaderDescription::InOutVariable &input : shader.description().inputVariables())
+            result.insert(input.location);
+        return result;
+    };
+    // The vertex shader forwards both
+    const QCanvasCustomBrush brush(QStringLiteral(":/brushes/FrameVertexBrush.qcb"));
+    QCOMPARE(locations(brush.vertexShader()), (QSet<int> { 0, 1, 2, 3 }));
+    QCOMPARE(locations(brush.fragmentShader()), (QSet<int> { 0, 1, 2, 3, 4 }));
+    // Not in the brushes not using them
+    const QCanvasCustomBrush functionBrush(QStringLiteral(":/brushes/FunctionBrush.qcb"));
+    QVERIFY(!locations(functionBrush.vertexShader()).contains(2));
+    QVERIFY(!locations(functionBrush.vertexShader()).contains(3));
+    QCOMPARE(locations(functionBrush.fragmentShader()), (QSet<int> { 0, 1, 2 }));
+    // Only the distance in the brushes using only it
+    const QCanvasCustomBrush splitBrush(QStringLiteral(":/brushes/SplitBrush.qcb"));
+    QCOMPARE(locations(splitBrush.fragmentShader()), (QSet<int> { 0, 1, 2, 3 }));
+
+    // A vertex shader that does not forward the inputs the fragment shader
+    // uses makes the brush invalid. These also declare different uniforms.
+    QTest::ignoreMessage(QtWarningMsg, QRegularExpression("different uniform blocks"));
+    QTest::ignoreMessage(QtWarningMsg, QRegularExpression("does not forward"));
+    const QCanvasCustomBrush mixed(qsb(u":/brushes/SplitBrush.frag.qsb"_s),
+                                   qsb(u":/brushes/FunctionBrush.vert.qsb"_s));
+    QVERIFY(!mixed.isValid());
+    // One forwarding both, with the same uniforms, is fine
+    const QCanvasCustomBrush forwarding(qsb(u":/brushes/SplitBrush.frag.qsb"_s),
+                                        qsb(u":/brushes/StrokeInputsVertexBrush.vert.qsb"_s));
+    QVERIFY(forwarding.isValid());
+}
+
+void tst_CanvasRhiRendering::strokeFrameOverhead_data()
+{
+    rhiTestData();
+}
+
+// The stroke inputs add vertices at miter corners, for the outgoing segment.
+// Strokes not using them must not get them. Cached strokes get them when a
+// brush starts to use the inputs.
+void tst_CanvasRhiRendering::strokeFrameOverhead()
+{
+    QFETCH(QRhi::Implementation, impl);
+    QFETCH(QRhiInitParams *, initParams);
+
+    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
+    if (!rhi)
+        QSKIP("Failed to create QRhi, skip");
+
+    RenderTargetPtr rt = createRenderTarget(rhi.get());
+    QVERIFY(rt);
+
+    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
+    QCanvasPainter *painter = factory->create(rhi.get());
+    QVERIFY(painter);
+    QCanvasRhiPaintDriver *pd = factory->paintDriver();
+    QCPainterEngine *engine = QCanvasPainterPrivate::get(painter)->m_renderer->engine();
+
+    const QCanvasCustomBrush distanceBrush(QStringLiteral(":/brushes/SplitBrush.qcb"));
+    QVERIFY(distanceBrush.isValid());
+    const QCanvasCustomBrush frameBrush(QStringLiteral(":/brushes/FrameBrush.qcb"));
+    QVERIFY(frameBrush.isValid());
+
+    // A polyline with two miter corners
+    QCanvasPath polyline;
+    polyline.moveTo(100, 100);
+    polyline.lineTo(300, 100);
+    polyline.lineTo(300, 300);
+    polyline.lineTo(500, 300);
+
+    // Returns the number of stroke triangles. Without a brush, the stroke is white
+    auto render = [&](const QCanvasCustomBrush *brush, bool cached) {
+        QRhiCommandBuffer *cb;
+        rhi->beginOffscreenFrame(&cb);
+        pd->resetForNewFrame();
+        pd->beginPaint(cb, rt->rt);
+        painter->setLineWidth(20);
+        painter->setLineJoin(QCanvasPainter::LineJoin::Miter);
+        if (brush)
+            painter->setStrokeStyle(*brush);
+        else
+            painter->setStrokeStyle(Qt::white);
+        if (cached) {
+            painter->stroke(polyline, 0);
+        } else {
+            painter->beginPath();
+            painter->addPath(polyline);
+            painter->stroke();
+        }
+        pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
+        cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
+        pd->renderPaint();
+        cb->endPass();
+        rhi->endOffscreenFrame();
+        engine->syncDebugCounters();
+        return engine->debugCounters().strokeTriangleCount;
+    };
+
+    const int plain = render(nullptr, false);
+    QVERIFY(plain > 0);
+    // Two degenerate triangles for each corner
+    QCOMPARE(render(&distanceBrush, false), plain + 2 * 2);
+    QCOMPARE(render(&frameBrush, false), plain + 2 * 2);
+
+    // The cached stroke gets them when the brush needs them, and keeps them
+    QCOMPARE(render(nullptr, true), plain);
+    QCOMPARE(render(&distanceBrush, true), plain + 2 * 2);
+    QCOMPARE(render(&frameBrush, true), plain + 2 * 2);
+    QCOMPARE(render(nullptr, true), plain + 2 * 2);
+}
+
 void tst_CanvasRhiRendering::multiPathRender_data()
 {
     rhiTestData();
@@ -2451,178 +3743,6 @@ void tst_CanvasRhiRendering::cachedPathVariantsUpdate()
     }
 }
 
-void tst_CanvasRhiRendering::movedFillStencil_data()
-{
-    rhiTestData();
-}
-
-// A custom vertex shader moving a part of a concave fill outside its bounds
-// does not leave stencil bits behind for the next even-odd fill
-void tst_CanvasRhiRendering::movedFillStencil()
-{
-    QFETCH(QRhi::Implementation, impl);
-    QFETCH(QRhiInitParams *, initParams);
-
-    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
-    if (!rhi)
-        QSKIP("Failed to create QRhi, skip");
-
-    RenderTargetPtr rt = createRenderTarget(rhi.get());
-    QVERIFY(rt);
-
-    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
-    QCanvasPainter *painter = factory->create(rhi.get());
-    QVERIFY(painter);
-    QCanvasRhiPaintDriver *pd = factory->paintDriver();
-
-    // Moves the notch vertex at y 150 down to y 550, below the bounds
-    QCanvasCustomBrush brush(QStringLiteral(":/brushes/MoveBrush.qcb"));
-    QVERIFY(brush.isValid());
-    QVERIFY(brush.setUniformValue("offset", QPointF(0, 400)));
-    QVERIFY(brush.setUniformValue("bandY", QPointF(140, 160)));
-
-    QCanvasPath notched;
-    notched.moveTo(100, 100);
-    notched.lineTo(300, 100);
-    notched.lineTo(300, 300);
-    notched.lineTo(200, 150);
-    notched.lineTo(100, 300);
-    notched.closePath();
-
-    // A frame with a hole over the moved part
-    QCanvasPath frame;
-    frame.rect(150, 400, 250, 200);
-    frame.rect(190, 430, 40, 40);
-
-    QRhiCommandBuffer *cb;
-    rhi->beginOffscreenFrame(&cb);
-    pd->resetForNewFrame();
-    pd->beginPaint(cb, rt->rt);
-    painter->setFillStyle(brush);
-    painter->fill(notched);
-    painter->setFillStyle(Qt::red);
-    painter->fill(frame, QCanvasPainter::FillRule::EvenOdd);
-    pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
-    cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
-    pd->renderPaint();
-    cb->endPass();
-    rhi->endOffscreenFrame();
-
-    if (impl == QRhi::Null)
-        return;
-
-    const QImage image = imageFromReadback(rhi.get(), rt->tex);
-    QVERIFY(testColor(image, 200, 120, Qt::green));
-    // The moved part, seen through the hole
-    QVERIFY(testColor(image, 210, 450, Qt::green));
-    QVERIFY(testColor(image, 170, 550, Qt::red));
-    QVERIFY(testColor(image, 350, 500, Qt::red));
-}
-
-void tst_CanvasRhiRendering::movedShapeClip_data()
-{
-    rhiTestData();
-}
-
-// The clipping applies to the shape moved by a custom vertex shader
-void tst_CanvasRhiRendering::movedShapeClip()
-{
-    QFETCH(QRhi::Implementation, impl);
-    QFETCH(QRhiInitParams *, initParams);
-
-    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
-    if (!rhi)
-        QSKIP("Failed to create QRhi, skip");
-
-    RenderTargetPtr rt = createRenderTarget(rhi.get());
-    QVERIFY(rt);
-
-    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
-    QCanvasPainter *painter = factory->create(rhi.get());
-    QVERIFY(painter);
-    QCanvasRhiPaintDriver *pd = factory->paintDriver();
-
-    QCanvasCustomBrush brush(QStringLiteral(":/brushes/MoveBrush.qcb"));
-    QVERIFY(brush.isValid());
-    QVERIFY(brush.setUniformValue("offset", QPointF(500, -300)));
-
-    QRhiCommandBuffer *cb;
-    rhi->beginOffscreenFrame(&cb);
-    pd->resetForNewFrame();
-    pd->beginPaint(cb, rt->rt);
-    painter->translate(650, 250);
-    painter->rotate(0.3);
-    painter->setClipRect(-60, -60, 120, 120);
-    painter->resetTransform();
-    painter->setFillStyle(brush);
-    // Outside the clip, moved to 550, 150 - 750, 350
-    painter->fillRect(50, 450, 200, 200);
-    pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
-    cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
-    pd->renderPaint();
-    cb->endPass();
-    rhi->endOffscreenFrame();
-
-    if (impl == QRhi::Null)
-        return;
-
-    const QImage image = imageFromReadback(rhi.get(), rt->tex);
-    QVERIFY(testColor(image, 650, 250, Qt::green));
-    QVERIFY(testColor(image, 560, 160, Qt::black));
-    QVERIFY(testColor(image, 150, 550, Qt::black));
-}
-
-void tst_CanvasRhiRendering::clearRectWithCustomBrush_data()
-{
-    rhiTestData();
-}
-
-// clearRect clears also when the fill style is a custom brush
-void tst_CanvasRhiRendering::clearRectWithCustomBrush()
-{
-    QFETCH(QRhi::Implementation, impl);
-    QFETCH(QRhiInitParams *, initParams);
-
-    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
-    if (!rhi)
-        QSKIP("Failed to create QRhi, skip");
-
-    RenderTargetPtr rt = createRenderTarget(rhi.get());
-    QVERIFY(rt);
-
-    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
-    QCanvasPainter *painter = factory->create(rhi.get());
-    QVERIFY(painter);
-    QCanvasRhiPaintDriver *pd = factory->paintDriver();
-
-    QCanvasCustomBrush brush(QStringLiteral(":/brushes/MoveBrush.qcb"));
-    QVERIFY(brush.isValid());
-
-    QRhiCommandBuffer *cb;
-    rhi->beginOffscreenFrame(&cb);
-    pd->resetForNewFrame();
-    pd->beginPaint(cb, rt->rt);
-    painter->setFillStyle(Qt::blue);
-    painter->fillRect(0, 0, 1000, 400);
-    painter->setFillStyle(QCanvasCustomBrush());
-    painter->clearRect(100, 100, 100, 100);
-    painter->setFillStyle(brush);
-    painter->clearRect(500, 100, 100, 100);
-    pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
-    cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
-    pd->renderPaint();
-    cb->endPass();
-    rhi->endOffscreenFrame();
-
-    if (impl == QRhi::Null)
-        return;
-
-    const QImage image = imageFromReadback(rhi.get(), rt->tex);
-    QVERIFY(testColor(image, 150, 150, Qt::transparent));
-    QVERIFY(testColor(image, 550, 150, Qt::transparent));
-    QVERIFY(testColor(image, 350, 150, Qt::blue));
-}
-
 void tst_CanvasRhiRendering::customBrushTextureFiltering_data()
 {
     rhiTestData();
@@ -2705,8 +3825,8 @@ void tst_CanvasRhiRendering::customBrushLocalSpace_data()
     rhiTestData();
 }
 
-// The positions and bounds of custom brushes are in the user space, the same
-// with and without path groups
+// The positions, bounds, stroke distances and tangents of custom brushes are
+// in the user space, the same with and without path groups
 void tst_CanvasRhiRendering::customBrushLocalSpace()
 {
     QFETCH(QRhi::Implementation, impl);
@@ -2729,6 +3849,9 @@ void tst_CanvasRhiRendering::customBrushLocalSpace()
 
     QCanvasPath rect;
     rect.rect(0, 0, 200, 100);
+    QCanvasPath line;
+    line.moveTo(0, 0);
+    line.lineTo(200, 0);
 
     // Rotated by 90 degrees and scaled by 0.5: the local x axis goes down.
     // Left without a path group, right with one.
@@ -2737,12 +3860,16 @@ void tst_CanvasRhiRendering::customBrushLocalSpace()
     pd->resetForNewFrame();
     pd->beginPaint(cb, rt->rt);
     painter->setFillStyle(brush);
+    painter->setStrokeStyle(brush);
+    painter->setLineWidth(10);
     for (int i = 0; i < 2; ++i) {
         painter->save();
         painter->translate(100 + i * 200, 20);
         painter->rotate(M_PI / 2);
         painter->scale(0.5);
         painter->fill(rect, i == 0 ? -1 : 1);
+        painter->translate(0, 150);
+        painter->stroke(line, i == 0 ? -1 : 2);
         painter->restore();
     }
     // A concave fill, translated, after a larger path: the bounds come from
@@ -2792,6 +3919,11 @@ void tst_CanvasRhiRendering::customBrushLocalSpace()
             const float ly = (x - p.x() - 0.5f) * 2;
             QVERIFY(near(p.x(), p.y(), lx / 200, ly / 100, lx / 200));
         }
+        // The line goes down from y 20 at x - 75. The distance is in the
+        // user space, twice the distance on the canvas, and the tangent is
+        // the local x axis.
+        for (int y : { 40, 70, 100 })
+            QVERIFY(near(x - 75, y, (y + 0.5f - 20) * 2 / 200, 1.0f, 0.0f));
     }
     // The concave fill covers 100 x 100 from (600, 20)
     for (const QPoint p : { QPoint(602, 22), QPoint(697, 22), QPoint(647, 97) }) {

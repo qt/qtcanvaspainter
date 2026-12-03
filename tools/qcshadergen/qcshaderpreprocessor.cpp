@@ -75,6 +75,24 @@ static qsizetype findWord(const QByteArray &text, QByteArrayView word, qsizetype
     return -1;
 }
 
+static bool hasIncludeDirective(const QByteArray &text)
+{
+    for (qsizetype pos = findWord(text, "include"); pos >= 0;
+         pos = findWord(text, "include", pos + 1)) {
+        qsizetype prev = pos - 1;
+        while (prev >= 0 && (text.at(prev) == ' ' || text.at(prev) == '\t'))
+            --prev;
+        if (prev < 0 || text.at(prev) != '#')
+            continue;
+        --prev;
+        while (prev >= 0 && (text.at(prev) == ' ' || text.at(prev) == '\t'))
+            --prev;
+        if (prev < 0 || text.at(prev) == '\n')
+            return true;
+    }
+    return false;
+}
+
 // Returns the first name of QC_TEXTURE(index, name) or of a member of the
 // QC_UNIFORMS block that is a GLSL built-in function name, and its position
 static QByteArray findExplicitBuiltinName(const QByteArray &text, qsizetype *pos)
@@ -300,6 +318,16 @@ bool QCShaderPreprocessor::error(const StageData &stage, qsizetype pos, const QS
     return false;
 }
 
+void QCShaderPreprocessor::setDefines(const QByteArrayList &defines)
+{
+    m_defineValues.clear();
+    for (const QByteArray &define : defines) {
+        const qsizetype equals = define.indexOf('=');
+        if (equals >= 0)
+            m_defineValues += define.sliced(equals + 1) + '\n';
+    }
+}
+
 bool QCShaderPreprocessor::addStage(Stage stageType, const QString &fileName,
                                     const QByteArray &source)
 {
@@ -431,6 +459,20 @@ bool QCShaderPreprocessor::addStage(Stage stageType, const QString &fileName,
             return error(stage, 0, u"Implement only one void main()."_s);
         if (stage.mainPos < stage.includeEnd)
             return error(stage, stage.mainPos, u"QC_BRUSH must come before main()."_s);
+    }
+
+    // The stroke distance and frame are passed to the shaders only when they
+    // use them, also through the values of the defines. Included files and
+    // token pasting are not scanned, so they may use them.
+    const QByteArray uses = stripped + '\n' + m_defineValues;
+    const bool unscanned = uses.contains("##") || hasIncludeDirective(stripped);
+    if (unscanned || findWord(uses, "qc_strokeDistance") >= 0
+        || findWord(uses, "qc_strokeLength") >= 0) {
+        m_usesStrokeDistance = true;
+    }
+    if (unscanned || findWord(uses, "qc_strokeTangent") >= 0
+        || findWord(uses, "qc_strokeNormal") >= 0 || findWord(uses, "qc_strokeAcross") >= 0) {
+        m_usesStrokeFrame = true;
     }
 
     m_stages.append(stage);
@@ -593,6 +635,12 @@ QByteArray QCShaderPreprocessor::generate(Stage stageType) const
         if (stage.passThrough)
             return stage.source;
         QByteArray result = stage.source.left(stage.includeStart);
+        // In all the stages, so that the vertex shader forwards them. The
+        // frame includes the distance.
+        if (m_usesStrokeDistance || m_usesStrokeFrame)
+            result += "#define QC_STROKE_DISTANCE\n";
+        if (m_usesStrokeFrame)
+            result += "#define QC_STROKE_FRAME\n";
         result += m_snippets(stage.includeName);
         result += '\n';
         result += declarations();

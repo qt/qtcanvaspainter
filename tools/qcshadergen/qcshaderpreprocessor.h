@@ -46,6 +46,8 @@ public:
     explicit QCShaderPreprocessor(SnippetProvider snippets) : m_snippets(snippets) { }
 
     // Adds a shader stage, parsing its brush uniforms. Returns false on error.
+    // The values of the defines that the shaders are compiled with, NAME=value
+    void setDefines(const QByteArrayList &defines);
     bool addStage(Stage stage, const QString &fileName, const QByteArray &source);
     // Returns the preprocessed GLSL of a stage added with addStage(), after
     // all the stages have been added.
@@ -94,6 +96,9 @@ private:
     QList<Texture> m_textures;
     bool m_hasLooseDeclarations = false;
     bool m_hasExplicitDeclarations = false;
+    QByteArray m_defineValues;
+    bool m_usesStrokeDistance = false;
+    bool m_usesStrokeFrame = false;
     QString m_errorString;
 };
 

@@ -125,6 +125,9 @@ struct QCRHICall {
     // allocCall() resets the whole call.
     std::shared_ptr<const QCanvasShaderProgram> program;
     int customPlusOne;
+    // Uncached strokes using the stroke inputs: their first vertex in
+    // QCRHIContext::strokeDistances, see strokeInputBases()
+    int distanceOffset;
     quint64 pathGroupEntryId;
     int pathGroup = -1; // non-zero default
     QCanvasPainter::FillRule fillRule;
@@ -244,6 +247,9 @@ struct QCRHIPipelineState
     // The vertices of cached paths are transformed in the vertex shader, so a
     // mirroring transform flips the winding of their triangles
     bool mirrored = false;
+    // Fills and texts with custom brushes using the stroke inputs read the
+    // same zeros for all the vertices
+    bool constantStrokeInputs = false;
 };
 
 inline bool operator==(const QCRHIPipelineState &a, const QCRHIPipelineState &b) noexcept
@@ -265,6 +271,7 @@ inline bool operator==(const QCRHIPipelineState &a, const QCRHIPipelineState &b)
            && a.stencilWriteMask == b.stencilWriteMask
            && a.customProgramId == b.customProgramId
            && a.mirrored == b.mirrored
+           && a.constantStrokeInputs == b.constantStrokeInputs
            // NB! not memcmp
            && a.targetBlend.colorWrite == b.targetBlend.colorWrite
            && a.targetBlend.enable == b.targetBlend.enable
@@ -294,6 +301,7 @@ inline size_t qHash(const QCRHIPipelineState &s, size_t seed) noexcept
            ^ (s.usesStencilRef << 4)
            ^ (s.targetBlend.enable << 5)
            ^ (s.mirrored << 6)
+           ^ (s.constantStrokeInputs << 7)
            ^ qHash(s.customProgramId);
 }
 
@@ -437,26 +445,49 @@ struct QCRHIShaders
             { 0, 0, QRhiVertexInputAttribute::Float2, 0 },
             { 0, 1, QRhiVertexInputAttribute::Float2, 2 * sizeof(float) }
         });
+
+        // The stroke distances and frames of custom brushes, see QCStrokeFrame
+        strokeDistanceInputLayout.setBindings({
+            { 4 * sizeof(float) },
+            { sizeof(QCStrokeFrame) }
+        });
+        strokeDistanceInputLayout.setAttributes({
+            { 0, 0, QRhiVertexInputAttribute::Float2, 0 },
+            { 0, 1, QRhiVertexInputAttribute::Float2, 2 * sizeof(float) },
+            { 1, 2, QRhiVertexInputAttribute::Float2, offsetof(QCStrokeFrame, distance) },
+            { 1, 3, QRhiVertexInputAttribute::Float3, offsetof(QCStrokeFrame, tx) }
+        });
+        constantStrokeInputLayout = strokeDistanceInputLayout;
+        constantStrokeInputLayout.setBindings({
+            { 4 * sizeof(float) },
+            { sizeof(QCStrokeFrame), QRhiVertexInputBinding::PerInstance }
+        });
     }
 
     QShader vs;
     QShader vsCustomMat;
     // The vertex shaders of custom brushes without one, forwarding the
-    // clipping position to the custom fragment shaders. Loaded when first
-    // needed, as most applications don't need them.
-    const QShader &customBrushVs(bool customMatrix)
+    // clipping position and optionally the stroke distance and frame to the
+    // custom fragment shaders. Loaded when first needed, as most applications
+    // don't need them.
+    const QShader &customBrushVs(bool strokeDistance, bool customMatrix)
     {
         std::call_once(customBrushOnce, [this] {
-            vsCustomBrush = getShader(QLatin1String(":/qcshaders/qcpainter_custombrush.vert.qsb"));
-            vsCustomBrushCustomMat = getShader(QLatin1String(":/qcshaders/qcpainter_custombrush_custommat.vert.qsb"));
-            if (!vsCustomBrush.isValid() || !vsCustomBrushCustomMat.isValid())
-                qFatal("Failed to load shaders!");
+            vsCustomBrush[0][0] = getShader(QLatin1String(":/qcshaders/qcpainter_custombrush.vert.qsb"));
+            vsCustomBrush[0][1] = getShader(QLatin1String(":/qcshaders/qcpainter_custombrush_custommat.vert.qsb"));
+            vsCustomBrush[1][0] = getShader(QLatin1String(":/qcshaders/qcpainter_strokedist.vert.qsb"));
+            vsCustomBrush[1][1] = getShader(QLatin1String(":/qcshaders/qcpainter_strokedist_custommat.vert.qsb"));
+            for (const auto &variants : vsCustomBrush) {
+                for (const QShader &shader : variants) {
+                    if (!shader.isValid())
+                        qFatal("Failed to load shaders!");
+                }
+            }
         });
-        return customMatrix ? vsCustomBrushCustomMat : vsCustomBrush;
+        return vsCustomBrush[strokeDistance][customMatrix];
     }
     std::once_flag customBrushOnce;
-    QShader vsCustomBrush;
-    QShader vsCustomBrushCustomMat;
+    QShader vsCustomBrush[2][2]; // [stroke distance][custom matrix]
     QShader fs;
     QShader fsTA; // For APIs where the text glyph texture is generated using single Alpha insteand of single red
     QShader fsAA; // EDGE_AA enabled
@@ -470,6 +501,8 @@ struct QCRHIShaders
     QShader fsAASSSC; // EDGE_AA, STENCIL_STROKES and SCISSORING enabled
     QShader fsAASSSCT; // EDGE_AA, STENCIL_STROKES,SCISSORING and R8 text enabled
     QRhiVertexInputLayout vertexInputLayout;
+    QRhiVertexInputLayout strokeDistanceInputLayout;
+    QRhiVertexInputLayout constantStrokeInputLayout; // the stroke inputs of one instance
 };
 
 Q_GLOBAL_STATIC(QCRHIShaders, QCPAINTER_RHI_SHADERS)
@@ -513,6 +546,8 @@ struct QCRhiCachedPathStrokeData
     QCRhiCachedPathVersion version;
     QVector<QCVertex> verts;
     int subpathCount = 0;
+    QVector<QCStrokeFrame> distances; // indexed like verts, empty when not needed
+    QCStrokeData strokeData = QCStrokeData::None; // what distances contains
     int stripCount = 0; // the strips of the paths, at the start of verts
     int stripTriangleCount = 0;
     quint64 lastUsedFrame = 0; // see QCRHIContext::frameCount
@@ -535,6 +570,13 @@ struct QCRhiCachedPathGroup
     QRhiBuffer *fillVertexBuffer = nullptr;
     QRhiBuffer *fillIndexBuffer = nullptr;
     QRhiBuffer *strokeVertexBuffer = nullptr;
+    // Created when a custom brush using the stroke distance draws the group.
+    // Holds only the entries with distances, at strokeDistanceOffsets.
+    QRhiBuffer *strokeDistanceBuffer = nullptr;
+    QHash<quint64, int> strokeDistanceOffsets; // entryId -> first QCStrokeFrame
+    bool usesStrokeDistances = false; // in the current frame
+    bool strokeDistancesNeedUpdate = false;
+    bool strokeDistanceBufferReusableInCurrentFrame = true;
 
     bool fillBuffersNeedUpdate = false;
     bool strokeBufferNeedsUpdate = false;
@@ -547,6 +589,17 @@ struct QCRhiCachedPathGroup
     QHash<quint64, FillBufferOffsets> fillBufferOffsetAdjust;
     QHash<quint64, int> strokeVertexBufferOffsetAdjust;
     quint64 idGen = 0;
+
+    // Stroke data replaced in the frame that the earlier calls of the frame
+    // draw, for example when a later brush needs the stroke inputs. Kept in
+    // the buffers until the frame ends.
+    struct RetiredStroke {
+        quint64 entryId;
+        quint64 frame;
+        QVector<QCVertex> verts;
+        QVector<QCStrokeFrame> distances; // empty when the data has none
+    };
+    QVector<RetiredStroke> retiredStrokes;
 };
 
 // Whether the cached data is for the current scale or dash offset only
@@ -582,6 +635,16 @@ static bool isSameStyle(const QCCachedPathStrokeProperties &a, const QCCachedPat
            && a.lineDash.isEmpty() == b.lineDash.isEmpty();
 }
 
+static qsizetype cachedDataBytes(const QCRhiCachedPathFillData &d)
+{
+    return d.verts.size() * sizeof(QCVertex);
+}
+
+static qsizetype cachedDataBytes(const QCRhiCachedPathStrokeData &d)
+{
+    return d.verts.size() * sizeof(QCVertex) + d.distances.size() * sizeof(QCStrokeFrame);
+}
+
 // The data of a scale dependent fill or stroke is cached for each scale, and
 // that of a dashed stroke for each dash pattern and offset. Zooming or
 // animating the dash offset would keep adding data, so this removes the data
@@ -600,7 +663,7 @@ static bool removeUnusedTransientData(QHash<Properties, Data> *cache, const Prop
     bool removed = false;
     for (auto it = cache->begin(); it != cache->end();) {
         if (isTransient(it.key()) && it->lastUsedFrame != frame && isSameStyle(it.key(), props)) {
-            cpg->cachedVertexDataBytes -= it->verts.size() * sizeof(QCVertex);
+            cpg->cachedVertexDataBytes -= cachedDataBytes(*it);
             cpg->totalSubpathCount -= subpathCount(*it);
             it = cache->erase(it);
             removed = true;
@@ -631,6 +694,11 @@ struct QCRHIContext
     // Per frame buffers
     QVector<QCRHICall> calls;
     QVector<QCVertex> verts;
+    // Stroke distances indexed like verts, only for the calls that use them
+    QVector<QCStrokeFrame> strokeDistances;
+    int strokeDistancesCount = 0; // used of strokeDistances
+    // Zeros for the fills and texts drawn with brushes using the stroke distance
+    QRhiBuffer *zeroDistanceBuffer = nullptr;
     QVector<uint32_t> indices;
 
     // Note: This is uchar as it can contain both
@@ -656,6 +724,7 @@ struct QCRHIContext
         QRhiBuffer *vertexBuffer = nullptr;
         QRhiBuffer *indexBuffer = nullptr;
         QRhiBuffer *uniformBuffer = nullptr;
+        QRhiBuffer *strokeDistanceBuffer = nullptr;
     };
     QHash<int, PerPassData> perPassData;
     PerPassData *currentPerPassData() { return &perPassData[passId]; }
@@ -703,10 +772,12 @@ QRhiGraphicsPipeline *QCPainterRhiRenderer::pipeline(const QCRHIPipelineStateKey
     QShader const *vs = nullptr;
 
     Q_ASSERT(!key.state.customProgramId || (program && program->id() == key.state.customProgramId));
+    const bool usesStrokeDistance = program && program->usesStrokeDistance();
     if (program && program->vertexShader().isValid()) {
         vs = &program->vertexShader();
     } else if (program) {
-        vs = &shaders->customBrushVs(key.state.renderFlags & RenderFlag::CustomMatrix);
+        vs = &shaders->customBrushVs(usesStrokeDistance,
+                                     key.state.renderFlags & RenderFlag::CustomMatrix);
     } else {
         if (key.state.renderFlags & RenderFlag::CustomMatrix)
             vs = &shaders->vsCustomMat;
@@ -748,7 +819,12 @@ QRhiGraphicsPipeline *QCPainterRhiRenderer::pipeline(const QCRHIPipelineStateKey
         { QRhiShaderStage::Vertex, *vs },
         { QRhiShaderStage::Fragment, *fs }
     });
-    ps->setVertexInputLayout(shaders->vertexInputLayout);
+    if (!usesStrokeDistance)
+        ps->setVertexInputLayout(shaders->vertexInputLayout);
+    else if (key.state.constantStrokeInputs)
+        ps->setVertexInputLayout(shaders->constantStrokeInputLayout);
+    else
+        ps->setVertexInputLayout(shaders->strokeDistanceInputLayout);
     ps->setShaderResourceBindings(srb);
     ps->setRenderPassDescriptor(rpDesc);
 
@@ -2139,13 +2215,26 @@ void QCPainterRhiRenderer::renderFill(const QCPaint &paint, const QCState &state
 // draw call.
 void QCPainterRhiRenderer::transferStrokeGeom(QCRHICall *call,
                                               int vertexCount, const QCVertex *vertices,
+                                              const QCStrokeFrame *distances,
                                               int pathCount, const QCPath *pathInfos)
 {
     int vertOffset = allocVerts(vertexCount);
+    if (distances) {
+        // Only for the calls using them, see strokeInputBases()
+        call->distanceOffset = rhiCtx->strokeDistancesCount;
+        rhiCtx->strokeDistancesCount += vertexCount;
+        if (rhiCtx->strokeDistances.size() < rhiCtx->strokeDistancesCount)
+            rhiCtx->strokeDistances.resize(rhiCtx->strokeDistancesCount);
+    }
 
     call->stripOffset = vertOffset;
     call->stripCount = copyStrips(rhiCtx->verts.data() + vertOffset, vertices, pathInfos, pathCount,
                                   &call->stripTriangleCount);
+    if (distances) {
+        int unusedTriangleCount;
+        copyStrips(rhiCtx->strokeDistances.data() + call->distanceOffset, distances, pathInfos,
+                   pathCount, &unusedTriangleCount);
+    }
 }
 
 void QCPainterRhiRenderer::renderStroke(const QCPaint &paint, const QCState &state,
@@ -2173,6 +2262,8 @@ void QCPainterRhiRenderer::renderStroke(const QCPaint &paint, const QCState &sta
     customInfo.strokeWidth = state.strokeWidth;
     if (customStrokePriv)
         setupCustomCall(call, customStrokePriv);
+    const bool usesStrokeDistance = call->program && call->program->usesStrokeDistance();
+    Q_ASSERT(!uncachedPathInfo || ctx.strokeData >= strokeDataNeeded(state));
     call->image = paint.imageId;
     call->blendFunc = blendCompositeOperation(state.compositeOperation, state.blendEnable);
     const QRectF clipRect = state.clip.rect;
@@ -2187,6 +2278,7 @@ void QCPainterRhiRenderer::renderStroke(const QCPaint &paint, const QCState &sta
         const int vertsCount = maxVertCount(pti.paths, pti.pathsCount);
 
         transferStrokeGeom(call, vertsCount, ctx.vertices.constData(),
+                           usesStrokeDistance ? ctx.strokeDistances.constData() : nullptr,
                            pti.pathsCount, pti.paths.constData());
         if (customStrokePriv) {
             customInfo.toLocal = state.transform.inverted();
@@ -2214,22 +2306,33 @@ void QCPainterRhiRenderer::renderStroke(const QCPaint &paint, const QCState &sta
             if (removeUnusedTransientData(&cp->stroke, strokeProps, rhiCtx->frameCount, cpg,
                                           [](const QCRhiCachedPathStrokeData &d) { return d.subpathCount; })) {
                 cpg->strokeBufferNeedsUpdate = true;
+                cpg->strokeDistancesNeedUpdate = true;
             }
         }
         QCRhiCachedPathStrokeData *cps = &cp->stroke[strokeProps];
+        const bool usedInFrame = cps->lastUsedFrame == rhiCtx->frameCount && !cps->verts.isEmpty();
         cps->lastUsedFrame = rhiCtx->frameCount;
 
         if (pti.updateData.has_value()) {
             // The cached vertex data in cp is stale. Update it from ctx.vertices.
 
+            // The earlier calls of the frame keep drawing the old data
+            if (usedInFrame) {
+                cpg->retiredStrokes.append({ cps->entryId, rhiCtx->frameCount, cps->verts,
+                                             cps->distances });
+            }
+            const bool hadDistances = !cps->distances.isEmpty();
             cps->entryId = cpg->idGen++;
             cps->version = QCRhiCachedPathVersion::of(QCanvasPathPrivate::get(pti.canvasPath));
 
             const int vertsCount = maxVertCount(pti.updateData->paths, pti.updateData->pathsCount);
 
-            cpg->cachedVertexDataBytes -= cps->verts.size() * sizeof(QCVertex);
+            Q_ASSERT(ctx.strokeData >= strokeDataNeeded(state));
+            cps->strokeData = ctx.strokeData;
+            cpg->cachedVertexDataBytes -= cachedDataBytes(*cps);
             cps->verts.resize(vertsCount);
-            cpg->cachedVertexDataBytes += cps->verts.size() * sizeof(QCVertex);
+            cps->distances.resize(cps->strokeData != QCStrokeData::None ? vertsCount : 0);
+            cpg->cachedVertexDataBytes += cachedDataBytes(*cps);
 
             // The bounds are in the units of the points
             cps->bounds = boundsRect(ctx.bounds, localHalfWidth(strokeWidth, state.transform));
@@ -2241,9 +2344,18 @@ void QCPainterRhiRenderer::renderStroke(const QCPaint &paint, const QCState &sta
             cps->stripCount = copyStrips(cps->verts.data(), ctx.vertices.constData(),
                                          preparedPaths, pti.updateData->pathsCount,
                                          &cps->stripTriangleCount);
+            if (cps->strokeData != QCStrokeData::None) {
+                int unusedTriangleCount;
+                copyStrips(cps->distances.data(), ctx.strokeDistances.constData(),
+                           preparedPaths, pti.updateData->pathsCount, &unusedTriangleCount);
+            }
 
             cpg->strokeBufferNeedsUpdate = true;
+            if (hadDistances || !cps->distances.isEmpty())
+                cpg->strokeDistancesNeedUpdate = true;
         }
+        if (usesStrokeDistance)
+            cpg->usesStrokeDistances = true;
 
         customInfo.bounds = cps->bounds;
         call->pathGroup = pti.pathGroup;
@@ -2546,6 +2658,14 @@ void QCPainterRhiRenderer::releaseIdlePrograms()
          than 0x80 -> 0x80)
 */
 
+// Whether the fills and texts of brushes using the stroke inputs read them
+// from one instance. Not with OpenGL, where the Android emulator kept reading
+// one instance also in the strokes drawn after such a fill.
+static bool constantStrokeInputs(QRhi *rhi)
+{
+    return rhi->isFeatureSupported(QRhi::Instancing) && rhi->backend() != QRhi::OpenGLES2;
+}
+
 void QCPainterRhiRenderer::endPrepare()
 {
     rhiCtx->cb->debugMarkBegin("QCanvasPainter prep"_ba);
@@ -2621,6 +2741,21 @@ void QCPainterRhiRenderer::endPrepare()
         const quint32 sizeOfVBuf = vertsCount * sizeof(QCVertex);
         ensureBufferCapacity(&ppd->vertexBuffer, sizeOfVBuf, overAllocate);
         u->uploadStaticBuffer(ppd->vertexBuffer, 0, sizeOfVBuf, rhiCtx->verts.constData());
+
+        // Stroke distances of the custom brushes using them, see strokeInputBases()
+        if (rhiCtx->strokeDistancesCount > 0) {
+            const quint32 sizeOfDBuf = rhiCtx->strokeDistancesCount * sizeof(QCStrokeFrame);
+            if (!ppd->strokeDistanceBuffer) {
+                ppd->strokeDistanceBuffer = rhiCtx->rhi->newBuffer(QRhiBuffer::Static, QRhiBuffer::VertexBuffer, std::max(8192u, sizeOfDBuf));
+                ppd->strokeDistanceBuffer->setName("qc stroke distance buffer");
+                if (!ppd->strokeDistanceBuffer->create()) {
+                    qWarning("Failed to create stroke distance buffer");
+                    return;
+                }
+            }
+            ensureBufferCapacity(&ppd->strokeDistanceBuffer, sizeOfDBuf, overAllocate);
+            u->uploadStaticBuffer(ppd->strokeDistanceBuffer, 0, sizeOfDBuf, rhiCtx->strokeDistances.constData());
+        }
         if (rhiCtx->indicesCount) {
             // Index buffer
             const quint32 sizeOfIBuf = rhiCtx->indicesCount * sizeof(uint32_t);
@@ -2715,6 +2850,15 @@ void QCPainterRhiRenderer::endPrepare()
                 u->uploadStaticBuffer(cpg.fillIndexBuffer, 0, indexBufData);
             }
 
+            // The data retired in the earlier frames is no longer drawn
+            const auto retiredBefore = [this](const QCRhiCachedPathGroup::RetiredStroke &r) {
+                return r.frame != rhiCtx->frameCount;
+            };
+            if (cpg.retiredStrokes.removeIf(retiredBefore) > 0) {
+                cpg.strokeBufferNeedsUpdate = true;
+                cpg.strokeDistancesNeedUpdate = true;
+            }
+
             if (cpg.strokeBufferNeedsUpdate) {
                 cpg.strokeBufferNeedsUpdate = false;
                 quint32 vbufSize = 0;
@@ -2722,6 +2866,8 @@ void QCPainterRhiRenderer::endPrepare()
                     for (const QCRhiCachedPathStrokeData &cps : cp.stroke)
                         vbufSize += quint32(cps.verts.count() * sizeof(QCVertex));
                 }
+                for (const QCRhiCachedPathGroup::RetiredStroke &r : std::as_const(cpg.retiredStrokes))
+                    vbufSize += quint32(r.verts.count() * sizeof(QCVertex));
 
                 if (!cpg.strokeBufferReusableInCurrentFrame) {
                     if (cpg.strokeVertexBuffer) {
@@ -2748,16 +2894,103 @@ void QCPainterRhiRenderer::endPrepare()
                 ensureBufferCapacity(&cpg.strokeVertexBuffer, vbufSize, overAllocate);
                 cpg.strokeVertexBufferOffsetAdjust.clear();
                 int vertOffset = 0; // in vertices, not bytes
+                auto uploadVerts = [&](quint64 entryId, const QVector<QCVertex> &verts) {
+                    const quint32 byteSize = quint32(verts.count() * sizeof(QCVertex));
+                    u->uploadStaticBuffer(cpg.strokeVertexBuffer, vertOffset * sizeof(QCVertex), byteSize, verts.constData());
+                    cpg.strokeVertexBufferOffsetAdjust[entryId] = vertOffset;
+                    vertOffset += verts.count();
+                };
                 for (const QCRhiCachedPath &cp : std::as_const(cpg.cachedPaths)) {
-                    for (const QCRhiCachedPathStrokeData &cps : cp.stroke) {
-                        const int vertCount = cps.verts.count();
-                        const quint32 byteSize = quint32(vertCount * sizeof(QCVertex));
-                        u->uploadStaticBuffer(cpg.strokeVertexBuffer, vertOffset * sizeof(QCVertex), byteSize, cps.verts.constData());
-                        cpg.strokeVertexBufferOffsetAdjust[cps.entryId] = vertOffset;
-                        vertOffset += vertCount;
+                    for (const QCRhiCachedPathStrokeData &cps : cp.stroke)
+                        uploadVerts(cps.entryId, cps.verts);
+                }
+                for (const QCRhiCachedPathGroup::RetiredStroke &r : std::as_const(cpg.retiredStrokes))
+                    uploadVerts(r.entryId, r.verts);
+            }
+
+            // Only the entries with distances, when a call of the frame uses them
+            if (cpg.usesStrokeDistances && (cpg.strokeDistancesNeedUpdate || !cpg.strokeDistanceBuffer)) {
+                cpg.strokeDistancesNeedUpdate = false;
+                quint32 dbufSize = 0;
+                for (const QCRhiCachedPath &cp : std::as_const(cpg.cachedPaths)) {
+                    for (const QCRhiCachedPathStrokeData &cps : cp.stroke)
+                        dbufSize += quint32(cps.distances.count() * sizeof(QCStrokeFrame));
+                }
+                for (const QCRhiCachedPathGroup::RetiredStroke &r : std::as_const(cpg.retiredStrokes))
+                    dbufSize += quint32(r.distances.count() * sizeof(QCStrokeFrame));
+
+                if (!cpg.strokeDistanceBufferReusableInCurrentFrame) {
+                    if (cpg.strokeDistanceBuffer) {
+                        // Delete only at the end of the frame, might be in use
+                        // already in the current frame by an earlier pass
+                        cpg.strokeDistanceBuffer->deleteLater();
+                        cpg.strokeDistanceBuffer = nullptr;
+                    }
+                } else {
+                    cpg.strokeDistanceBufferReusableInCurrentFrame = false;
+                }
+
+                if (!cpg.strokeDistanceBuffer) {
+                    cpg.strokeDistanceBuffer = rhiCtx->rhi->newBuffer(QRhiBuffer::Static, QRhiBuffer::VertexBuffer, std::max(8192u, dbufSize));
+                    cpg.strokeDistanceBuffer->setName(QString::asprintf("qc path group %d stroke dbuf", it.key()).toLatin1());
+                    if (!cpg.strokeDistanceBuffer->create()) {
+                        qWarning("Failed to create path group stroke distance buffer");
+                        return;
                     }
                 }
+
+                ensureBufferCapacity(&cpg.strokeDistanceBuffer, dbufSize, overAllocate);
+                cpg.strokeDistanceOffsets.clear();
+                int offset = 0; // in QCStrokeFrames
+                auto uploadDistances = [&](quint64 entryId, const QVector<QCStrokeFrame> &distances) {
+                    if (distances.isEmpty())
+                        return;
+                    u->uploadStaticBuffer(cpg.strokeDistanceBuffer, offset * sizeof(QCStrokeFrame),
+                                          quint32(distances.count() * sizeof(QCStrokeFrame)),
+                                          distances.constData());
+                    cpg.strokeDistanceOffsets[entryId] = offset;
+                    offset += distances.count();
+                };
+                for (const QCRhiCachedPath &cp : std::as_const(cpg.cachedPaths)) {
+                    for (const QCRhiCachedPathStrokeData &cps : cp.stroke)
+                        uploadDistances(cps.entryId, cps.distances);
+                }
+                for (const QCRhiCachedPathGroup::RetiredStroke &r : std::as_const(cpg.retiredStrokes))
+                    uploadDistances(r.entryId, r.distances);
             }
+        }
+
+        // Fills and texts with brushes using the stroke inputs read zeros, the
+        // same record for all the vertices, see constantStrokeInputLayout.
+        // Otherwise a record for each vertex.
+        const bool instancing = constantStrokeInputs(rhiCtx->rhi);
+        quint32 zeroBytes = 0;
+        for (int i = 0; i < rhiCtx->callsCount; i++) {
+            const QCRHICall *call = &rhiCtx->calls[i];
+            if (call->type == CallStroke || !call->program || !call->program->usesStrokeDistance())
+                continue;
+            quint32 vertexCount = instancing ? 1 : quint32(vertsCount);
+            if (call->pathGroup != -1 && !instancing) {
+                const QCRhiCachedPathGroup &cpg = rhiCtx->cachedPathGroups[call->pathGroup];
+                if (cpg.fillVertexBuffer)
+                    vertexCount = cpg.fillVertexBuffer->size() / sizeof(QCVertex);
+            }
+            zeroBytes = std::max(zeroBytes, quint32(vertexCount * sizeof(QCStrokeFrame)));
+        }
+        if (zeroBytes > 0 && (!rhiCtx->zeroDistanceBuffer || rhiCtx->zeroDistanceBuffer->size() < zeroBytes)) {
+            if (rhiCtx->zeroDistanceBuffer)
+                rhiCtx->zeroDistanceBuffer->deleteLater();
+            if (!instancing)
+                zeroBytes = std::max(8192u, zeroBytes * 2);
+            rhiCtx->zeroDistanceBuffer = rhiCtx->rhi->newBuffer(QRhiBuffer::Static, QRhiBuffer::VertexBuffer, zeroBytes);
+            rhiCtx->zeroDistanceBuffer->setName("qc zero distance buffer");
+            if (!rhiCtx->zeroDistanceBuffer->create()) {
+                qWarning("Failed to create zero distance buffer");
+                delete rhiCtx->zeroDistanceBuffer;
+                rhiCtx->zeroDistanceBuffer = nullptr;
+                return;
+            }
+            u->uploadStaticBuffer(rhiCtx->zeroDistanceBuffer, QByteArray(zeroBytes, 0));
         }
 
         commitResourceUpdates();
@@ -2849,6 +3082,8 @@ void QCPainterRhiRenderer::endPrepare()
             // Custom shader
             basePs.customProgramId = program ? program->id() : 0;
             basePs.mirrored = call->mirrored;
+            basePs.constantStrokeInputs = program && program->usesStrokeDistance()
+                    && call->type != CallStroke && constantStrokeInputs(rhiCtx->rhi);
 
             if (call->type == CallFill) {
                 // The stencil pass of a custom brush uses the resource layout of
@@ -3277,12 +3512,31 @@ void QCPainterRhiRenderer::bindPipeline(QCRHICall *call,
         }
     }
 
+    // Custom brushes using the stroke distance have a second vertex buffer
+    QRhiCommandBuffer::VertexInput vbufBindings[2] = { vbufBinding, { rhiCtx->zeroDistanceBuffer, 0 } };
+    int bindingCount = 1;
+    if (call->program && call->program->usesStrokeDistance()) {
+        bindingCount = 2;
+        if (call->type == CallStroke) {
+            vbufBindings[1].first = call->pathGroup != -1
+                    ? rhiCtx->cachedPathGroups[call->pathGroup].strokeDistanceBuffer
+                    : ppd->strokeDistanceBuffer;
+        }
+        Q_ASSERT(vbufBindings[1].first);
+    }
+    int vertexBase = 0;
+    int distanceBase = 0;
+    if (strokeInputBases(call, &vertexBase, &distanceBase)) {
+        vbufBindings[0].second = quint32(vertexBase * sizeof(QCVertex));
+        vbufBindings[1].second = quint32(distanceBase * sizeof(QCStrokeFrame));
+    }
+
     if (indexedDraw) {
         rhiCtx->cb->setVertexInput(
-            0, 1, &vbufBinding, indexBuffer,
+            0, bindingCount, vbufBindings, indexBuffer,
             0, QRhiCommandBuffer::IndexUInt32);
     } else {
-        rhiCtx->cb->setVertexInput(0, 1, &vbufBinding);
+        rhiCtx->cb->setVertexInput(0, bindingCount, vbufBindings);
     }
 
     // The stencil ref has to be set after binding the pipeline
@@ -3318,14 +3572,18 @@ void QCPainterRhiRenderer::renderDelete()
         delete it->fillVertexBuffer;
         delete it->fillIndexBuffer;
         delete it->strokeVertexBuffer;
+        delete it->strokeDistanceBuffer;
     }
 
     for (const QCRHIContext::PerPassData &ppd : std::as_const(rhiCtx->perPassData)) {
         delete ppd.vertexBuffer;
         delete ppd.indexBuffer;
         delete ppd.uniformBuffer;
+        delete ppd.strokeDistanceBuffer;
     }
     rhiCtx->perPassData.clear();
+    delete rhiCtx->zeroDistanceBuffer;
+    rhiCtx->zeroDistanceBuffer = nullptr;
 
 #ifndef QCPAINTER_DISABLE_TEXT_SUPPORT
     delete rhiCtx->fontCache;
@@ -3584,6 +3842,11 @@ void QCPainterRhiRenderer::render()
                 ibufOffsetAdjust = offsets.indexOffset;
             }
         }
+        // The vertex buffer is bound at the first vertex of the call
+        int vertexBase = 0;
+        int distanceBase = 0;
+        if (strokeInputBases(call, &vertexBase, &distanceBase))
+            vbufOffsetAdjust -= vertexBase;
 
         // vertUniformBufferOffset is 0 unless updateVertUniforms() was called (due to path groups and caching).
         vertDynamicOffsetForCall.second += call->vertUniformBufferOffset * rhiCtx->oneVertUniformBufferSize;
@@ -3715,6 +3978,7 @@ void QCPainterRhiRenderer::resetForPass()
     rhiCtx->vertsCount = 0;
     rhiCtx->indicesCount = 0;
     rhiCtx->customCalls.clear();
+    rhiCtx->strokeDistancesCount = 0;
 
     rhiCtx->commonUniformsCount = 0;
     // Note: There is always 1 dynamic vert uniform, with the default transformation.
@@ -3748,6 +4012,8 @@ void QCPainterRhiRenderer::resetForNewFrame()
     for (auto it = rhiCtx->cachedPathGroups.begin(), end = rhiCtx->cachedPathGroups.end(); it != end; ++it) {
         it->fillBuffersReusableInCurrentFrame = true;
         it->strokeBufferReusableInCurrentFrame = true;
+        it->strokeDistanceBufferReusableInCurrentFrame = true;
+        it->usesStrokeDistances = false;
     }
 }
 
@@ -3851,7 +4117,10 @@ bool QCPainterRhiRenderer::isPathCachedForStroke(QCanvasPath *path, int pathGrou
         auto pit = it->cachedPaths.constFind(pathd->serialNumber);
         if (pit != it->cachedPaths.cend()) {
             auto sit = pit->stroke.constFind(strokeCacheProps(state));
-            return sit != pit->stroke.cend() && sit->version == QCRhiCachedPathVersion::of(pathd);
+            // Not cached if the brush needs distances or frames the cached
+            // data lacks
+            return sit != pit->stroke.cend() && sit->version == QCRhiCachedPathVersion::of(pathd)
+                    && sit->strokeData >= strokeDataNeeded(state);
         }
     }
     return false;
@@ -3868,6 +4137,51 @@ QCCachedPathFillProperties QCPainterRhiRenderer::fillCacheProps(const QCState &s
              fringe && fillRule == QCanvasPainter::FillRule::EvenOdd };
 }
 
+// What expandStroke() should calculate: what the brush uses, or more if the
+// cached stroke data of the path has it, so that the data is not rebuilt
+QCStrokeData QCPainterRhiRenderer::strokeDataNeeded(const QCState &state, QCanvasPath *path, int pathGroup) const
+{
+    QCStrokeData result = QCStrokeData::None;
+    const QCanvasCustomBrushPrivate *customStrokePriv = customBrushPrivate(state.customStroke);
+    if (customStrokePriv && customStrokePriv->isValid()) {
+        const QCanvasShaderProgram *program = customStrokePriv->program.get();
+        if (program->usesStrokeFrame())
+            return QCStrokeData::Frames;
+        if (program->usesStrokeDistance())
+            result = QCStrokeData::Distances;
+    }
+    if (!path || pathGroup == -1)
+        return result;
+    auto it = rhiCtx->cachedPathGroups.constFind(pathGroup);
+    if (it == rhiCtx->cachedPathGroups.cend())
+        return result;
+    auto pit = it->cachedPaths.constFind(QCanvasPathPrivate::get(path)->serialNumber);
+    if (pit == it->cachedPaths.cend())
+        return result;
+    auto sit = pit->stroke.constFind(strokeCacheProps(state));
+    return sit != pit->stroke.cend() ? std::max(result, sit->strokeData) : result;
+}
+
+// The stroke inputs of a call are packed: the stroke distance buffers hold
+// only the calls using them. For those, this gives the first vertex of the
+// call in the vertex buffer and in the distance buffer, where both buffers
+// are bound, and returns true.
+bool QCPainterRhiRenderer::strokeInputBases(const QCRHICall *call, int *vertexBase,
+                                            int *distanceBase) const
+{
+    if (call->type != CallStroke || !call->program || !call->program->usesStrokeDistance())
+        return false;
+    if (call->pathGroup != -1) {
+        const QCRhiCachedPathGroup &cpg = rhiCtx->cachedPathGroups[call->pathGroup];
+        *vertexBase = cpg.strokeVertexBufferOffsetAdjust.value(call->pathGroupEntryId)
+                + call->stripOffset;
+        *distanceBase = cpg.strokeDistanceOffsets.value(call->pathGroupEntryId);
+    } else {
+        *vertexBase = call->stripOffset;
+        *distanceBase = call->distanceOffset;
+    }
+    return true;
+}
 QCCachedPathStrokeProperties QCPainterRhiRenderer::strokeCacheProps(const QCState &state) const
 {
     // The offset doesn't matter for solid strokes
@@ -3906,6 +4220,8 @@ void QCPainterRhiRenderer::removePathGroup(int pathGroup)
             it->fillIndexBuffer->deleteLater();
         if (it->strokeVertexBuffer)
             it->strokeVertexBuffer->deleteLater();
+        if (it->strokeDistanceBuffer)
+            it->strokeDistanceBuffer->deleteLater();
         rhiCtx->cachedPathGroups.erase(it);
     }
 }

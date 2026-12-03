@@ -14,6 +14,7 @@
 #include "plasmabrush.h"
 #include "wobbletextbrush.h"
 #include "glowtextbrush.h"
+#include "chargestrokebrush.h"
 #include <QtCanvasPainter/qcanvasimage.h>
 #include <QtCanvasPainter/qcanvaspath.h>
 
@@ -112,6 +113,7 @@ private:
     QCanvasImage image3NearestMips;
     ElectricCloudsBrush m_customBrush;
     PlasmaBrush m_customBrush2;
+    ChargeStrokeBrush m_chargeBrush;
     WobbleTextBrush m_customBrush3;
     GlowTextBrush m_customBrush4;
     QCanvasPath m_path1;

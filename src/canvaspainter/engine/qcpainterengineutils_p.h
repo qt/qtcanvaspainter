@@ -95,6 +95,83 @@ struct QCVertex {
 };
 typedef QVarLengthArray<QCVertex> QCVertices;
 
+// Position and direction of a stroke vertex along its subpath, for custom
+// brushes. All follow the drawing direction, also for reversed subpaths.
+struct QCStrokeFrame {
+    float distance; // from the start of the subpath, negative in the start cap
+    float length; // length of the subpath
+    float tx, ty; // unit tangent, interpolated between the vertices
+    float across; // -1 on the left edge and 1 on the right edge of the stroke
+};
+typedef QVarLengthArray<QCStrokeFrame> QCStrokeFrames;
+
+// Converts lengths between the points to the user space, for the points
+// transformed with the state transform (not those of cached paths)
+struct QCUserLengths {
+    float ia = 1.0f, ib = 0.0f, ic = 0.0f, id = 1.0f; // inverse of the linear part
+    float uniformScale = 1.0f; // when the inverse has no skew or non-uniform scale
+    // -1 when the transform mirrors, so the right-hand side of the points is
+    // the left-hand side in the user space
+    float handedness = 1.0f;
+    bool uniform = true;
+
+    static QCUserLengths make(const QTransform &t, bool pointsTransformed)
+    {
+        QCUserLengths l;
+        if (!pointsTransformed)
+            return l;
+        const double det = t.m11() * t.m22() - t.m12() * t.m21();
+        // Relative to the scale, so that small uniform scales are inverted too
+        const double norm = t.m11() * t.m11() + t.m12() * t.m12()
+                            + t.m21() * t.m21() + t.m22() * t.m22();
+        if (!(std::abs(det) > 1.0e-12 * norm && qIsFinite(det) && qIsFinite(norm)))
+            return l;
+        QCUserLengths inv;
+        inv.uniform = (t.m11() == t.m22() && t.m12() == -t.m21())
+                      || (t.m11() == -t.m22() && t.m12() == t.m21());
+        inv.uniformScale = float(1.0 / std::sqrt(std::abs(det)));
+        inv.handedness = det < 0.0 ? -1.0f : 1.0f;
+        inv.ia = float(t.m22() / det);
+        inv.ib = float(-t.m12() / det);
+        inv.ic = float(-t.m21() / det);
+        inv.id = float(t.m11() / det);
+        if (!(qIsFinite(inv.uniformScale) && qIsFinite(inv.ia) && qIsFinite(inv.ib)
+              && qIsFinite(inv.ic) && qIsFinite(inv.id))) {
+            return l;
+        }
+        return inv;
+    }
+    // Maps the vector (dx, dy) between the points to the user space
+    void map(float *dx, float *dy) const
+    {
+        const float ux = ia * *dx + ic * *dy;
+        *dy = ib * *dx + id * *dy;
+        *dx = ux;
+    }
+    // The user space length of a unit vector (dx, dy) between the points
+    float factor(float dx, float dy) const
+    {
+        if (uniform)
+            return uniformScale;
+        map(&dx, &dy);
+        return std::sqrt(dx * dx + dy * dy);
+    }
+};
+
+// Where a dash is on the subpath it was split from, for the stroke distances
+struct QCDash {
+    float distanceBase; // user space distance of the first point from the start of the subpath
+    float subpathLength;
+};
+typedef QVarLengthArray<QCDash> QCDashes;
+
+// The parts of QCStrokeFrame that expandStroke() calculates
+enum class QCStrokeData : quint8 {
+    None,
+    Distances, // distance and length
+    Frames // also the tangent and across
+};
+
 struct QCPath {
     // Offset and count of fill & stroke vertices in the vertex cache
     int fillOffset = 0;
@@ -266,7 +343,14 @@ struct QCContext {
     // The dashes of paths when stroking with a dash pattern
     QCPoints dashPoints;
     QCPaths dashPaths;
+    QCDashes dashes; // indexed like dashPaths
+    // For the stroke distances in the user space, see expandStroke()
+    QCUserLengths userLengths;
     QCVertices vertices;
+    // Distances and frames of the stroke vertices, indexed like vertices
+    QCStrokeFrames strokeDistances;
+    // What the last expandStroke() filled in strokeDistances
+    QCStrokeData strokeData = QCStrokeData::None;
     // Currently active path, so paths[pathsCount - 1]
     QCPath *currentPath = nullptr;
     // Transform which was used for the prepared path

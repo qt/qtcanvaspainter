@@ -14,6 +14,20 @@ layout(location = 0) out vec2 qc_texCoord;
 layout(location = 1) out vec2 qc_fragCoord;
 // The position after main() moved it, for the clipping
 layout(location = 2) out vec2 qc_clipCoord;
+// The stroke frame includes the distance
+#if defined(QC_STROKE_FRAME) && !defined(QC_STROKE_DISTANCE)
+#define QC_STROKE_DISTANCE
+#endif
+#ifdef QC_STROKE_DISTANCE
+// Distance and length
+layout(location = 2) in vec2 qc_strokeDistanceInput;
+layout(location = 3) out vec2 qc_strokeData;
+#endif
+#ifdef QC_STROKE_FRAME
+// Tangent, and the position across the stroke
+layout(location = 3) in vec3 qc_strokeFrameInput;
+layout(location = 4) out vec3 qc_strokeFrameData;
+#endif
 
 // The vertex uniform blocks are versioned like the common block, see
 // QCanvasShaderProgram::VertexUniformBlockName.
@@ -61,11 +75,17 @@ layout(std140, binding = 1) uniform qcCustomBrushCommonV1 {
     vec4 qc_reserved1[3];
 };
 
-// Forwards the texture coordinate and the fragment position to the fragment
-// shader
+// Forwards the texture coordinate, the fragment position, and the stroke
+// distance and frame to the fragment shader
 void qc_forwardInputs() {
     qc_texCoord = qc_vertexTexCoord;
     qc_fragCoord = qc_vertexPos;
+#ifdef QC_STROKE_DISTANCE
+    qc_strokeData = qc_strokeDistanceInput;
+#endif
+#ifdef QC_STROKE_FRAME
+    qc_strokeFrameData = qc_strokeFrameInput;
+#endif
 }
 
 // Converts a position between the coordinates of the vertices and the user
@@ -80,6 +100,7 @@ vec2 qc_fromLocal(vec2 local) {
     const mat2 inv = mat2(m[1][1], -m[0][1], -m[1][0], m[0][0]) / det;
     return inv * (local - qc_origins.xy);
 }
+
 // Returns the clip space position of a vertex, applying the painter
 // transformations the same way as the built-in vertex shader. pos is in the
 // coordinates of the vertices, see qc_fromLocal().
@@ -99,6 +120,14 @@ vec4 qc_clipPosition(vec2 pos) {
 // called. main() can move it.
 vec2 qc_position;
 
+// The stroke inputs of the vertex, set before main() is called, like the
+// inputs of the fragment shader, see customfrag.glsl
+float qc_strokeDistance;
+float qc_strokeLength;
+vec2 qc_strokeTangent;
+vec2 qc_strokeNormal;
+float qc_strokeAcross;
+
 // The main() of the brush, renamed by qcshadergen
 void qc_main();
 
@@ -107,6 +136,26 @@ void main()
     qc_forwardInputs();
     const vec2 local = qc_toLocal(qc_vertexPos);
     qc_position = local;
+#ifdef QC_STROKE_DISTANCE
+    qc_strokeDistance = qc_strokeDistanceInput.x;
+    qc_strokeLength = qc_strokeDistanceInput.y;
+#else
+    qc_strokeDistance = 0.0;
+    qc_strokeLength = 0.0;
+#endif
+#ifdef QC_STROKE_FRAME
+    // The tangent is a unit vector before the transform. After it, its length
+    // depends on the scale, so it is scaled to a known magnitude first.
+    const vec2 tangent = mat2(qc_localAxes.xy, qc_localAxes.zw) * qc_strokeFrameInput.xy;
+    const float magnitude = max(abs(tangent.x), abs(tangent.y));
+    qc_strokeTangent = length(qc_strokeFrameInput.xy) > 1.0e-3 && magnitude > 0.0
+            ? normalize(tangent / magnitude) : vec2(1.0, 0.0);
+    qc_strokeAcross = qc_strokeFrameInput.z;
+#else
+    qc_strokeTangent = vec2(1.0, 0.0);
+    qc_strokeAcross = 0.0;
+#endif
+    qc_strokeNormal = vec2(-qc_strokeTangent.y, qc_strokeTangent.x);
     qc_main();
     // Unmoved vertices stay exactly where they are
     const vec2 pos = qc_position == local ? qc_vertexPos : qc_fromLocal(qc_position);

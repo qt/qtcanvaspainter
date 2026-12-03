@@ -29,10 +29,52 @@ qt_add_canvas_brush(tst_qcrhiplumbing FunctionBrush
     PREFIX "/brushes"
 )
 
+qt_add_canvas_brush(tst_qcrhiplumbing SplitBrush
+    FRAGMENT "shaders/splitbrush.frag"
+    PREFIX "/brushes"
+)
+
+qt_add_canvas_brush(tst_qcrhiplumbing FrameBrush
+    FRAGMENT "shaders/framebrush.frag"
+    PREFIX "/brushes"
+)
+
+# The same with a vertex shader forwarding the stroke frame
+qt_add_canvas_brush(tst_qcrhiplumbing FrameVertexBrush
+    FRAGMENT "shaders/framebrush.frag"
+    VERTEX "shaders/framebrush.vert"
+    PREFIX "/brushes"
+)
+
 # Moves the vertices inside a vertical band
 qt_add_canvas_brush(tst_qcrhiplumbing MoveBrush
     FRAGMENT "shaders/movebrush.frag"
     VERTEX "shaders/movebrush.vert"
+    PREFIX "/brushes"
+)
+
+# A vertex shader using the stroke inputs
+qt_add_canvas_brush(tst_qcrhiplumbing StrokeInputsVertexBrush
+    FRAGMENT "shaders/splitbrush.frag"
+    VERTEX "shaders/strokeinputs.vert"
+    PREFIX "/brushes"
+)
+
+# Uses the stroke distance only through a define
+qt_add_canvas_brush(tst_qcrhiplumbing DefineBrush
+    FRAGMENT "shaders/definebrush.frag"
+    PREFIX "/brushes"
+    DEFINES "DISTANCE=qc_strokeDistance"
+)
+
+# Uses the stroke distance only through token pasting
+qt_add_canvas_brush(tst_qcrhiplumbing PasteBrush
+    FRAGMENT "shaders/pastebrush.frag"
+    PREFIX "/brushes"
+)
+
+qt_add_canvas_brush(tst_qcrhiplumbing AcrossBrush
+    FRAGMENT "shaders/acrossbrush.frag"
     PREFIX "/brushes"
 )
 

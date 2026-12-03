@@ -72,6 +72,11 @@ qt_add_canvas_brush(qcgalleryexample GlowTextBrush
     PREFIX /qcgalleryexample
     GENERATE_CLASS
 )
+qt_add_canvas_brush(qcgalleryexample ChargeStrokeBrush
+    FRAGMENT chargestroke.frag
+    PREFIX /qcgalleryexample
+    GENERATE_CLASS
+)
 
 install(TARGETS qcgalleryexample
     BUNDLE  DESTINATION .

@@ -109,6 +109,10 @@ public:
     const Texture *texture(QByteArrayView name) const;
     // Bit i is set when texture index i is used by the shaders.
     quint32 textureMask() const { return m_textureMask; }
+    // True when the shaders read the stroke distance or frame (input location 2 or 3)
+    bool usesStrokeDistance() const { return m_usesStrokeDistance; }
+    // True when the shaders read the stroke frame (input location 3)
+    bool usesStrokeFrame() const { return m_usesStrokeFrame; }
 
     // Warns once that the invalid program is not drawn, when the reason was
     // not warned about already
@@ -130,6 +134,8 @@ private:
     quint32 m_textureMask = 0;
     Kind m_kind = Kind::Brush;
     bool m_valid = true;
+    bool m_usesStrokeDistance = false;
+    bool m_usesStrokeFrame = false;
     mutable std::atomic<bool> m_warnedNotDrawn = false;
 };
 

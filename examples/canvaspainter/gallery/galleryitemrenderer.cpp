@@ -83,6 +83,7 @@ void GalleryItemRenderer::synchronizeData(QCanvasPainterItem *item)
             m_customBrush2.setAnimationRunning(true);
             m_customBrush3.setAnimationRunning(true);
             m_customBrush4.setAnimationRunning(true);
+            m_chargeBrush.setAnimationRunning(true);
         }
     }
 
@@ -1618,8 +1619,9 @@ void GalleryItemRenderer::drawCustomBrushes() {
     painter()->moveTo(posX, posY);
     painter()->bezierCurveTo(posX+w*0.2f*m_animationSine, posY+h*0.8f*m_animationSine, posX+w*0.8f*m_animationSine, posY-h*0.2f*m_animationSine, posX+w, posY+h);
     painter()->setLineCap(QCanvasPainter::LineCap::Round);
-    m_customBrush2.setPhase(QVector3D(m_animationSine, 0.0f, 0.0f));
-    painter()->setStrokeStyle(m_customBrush2);
+    // The charging brush uses the position along the stroke
+    m_chargeBrush.setProgress(m_animationSine);
+    painter()->setStrokeStyle(m_chargeBrush);
     painter()->setLineWidth(w * 0.04f);
     painter()->stroke();
 }

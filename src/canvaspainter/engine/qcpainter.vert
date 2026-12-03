@@ -12,9 +12,19 @@ layout(location = 1) in vec2 tcoord;
 // The outputs are named as in customfrag.glsl, OpenGL matches them by name
 layout(location = 0) out vec2 qc_texCoord;
 layout(location = 1) out vec2 qc_fragCoord;
+#if defined(STROKE_DISTANCE) && !defined(CUSTOM_BRUSH)
+#error "STROKE_DISTANCE requires CUSTOM_BRUSH"
+#endif
 #ifdef CUSTOM_BRUSH
 // The position for the clipping of custom brushes
 layout(location = 2) out vec2 qc_clipCoord;
+#endif
+#ifdef STROKE_DISTANCE
+// For custom brushes using the stroke distance or frame
+layout(location = 2) in vec2 strokeDistance;
+layout(location = 3) in vec3 strokeFrame;
+layout(location = 3) out vec2 qc_strokeData;
+layout(location = 4) out vec3 qc_strokeFrameData;
 #endif
 
 layout(std140, binding = 0) uniform vertUBuf {
@@ -35,6 +45,10 @@ void main()
     qc_fragCoord = vertex;
 #ifdef CUSTOM_BRUSH
     qc_clipCoord = vertex;
+#endif
+#ifdef STROKE_DISTANCE
+    qc_strokeData = strokeDistance;
+    qc_strokeFrameData = strokeFrame;
 #endif
     vec2 v = (qc_vertU2.vertMatrix * vec3(vertex, 1.0)).xy;
 

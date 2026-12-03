@@ -220,6 +220,7 @@ public:
     bool isPathCachedForFill(QCanvasPath *path, int pathGroup, const QCState &state,
                              QCanvasPainter::FillRule fillRule);
     bool isPathCachedForStroke(QCanvasPath *path, int pathGroup, const QCState &state);
+    QCStrokeData strokeDataNeeded(const QCState &state, QCanvasPath *path = nullptr, int pathGroup = -1) const;
     void removePathGroup(int pathGroup);
 
     static void textureFormatInfo(QRhiTexture::Format format, QSize size,
@@ -264,6 +265,7 @@ private:
     int allocUserUniforms(const char *data, int size);
     bool setupCustomCall(QCRHICall *call, const QCanvasCustomBrushPrivate *privBrush);
     void useProgram(const std::shared_ptr<const QCanvasShaderProgram> &program);
+    bool strokeInputBases(const QCRHICall *call, int *vertexBase, int *distanceBase) const;
     void releaseIdlePrograms();
 
     QCRHICommonUniforms *uniformPtr(int i) const;
@@ -290,6 +292,7 @@ private:
                          int pathCount, const QCPath *pathInfos);
     void transferStrokeGeom(QCRHICall *call,
                             int vertexCount, const QCVertex *vertices,
+                            const QCStrokeFrame *distances,
                             int pathCount, const QCPath *pathInfos);
 
 private:

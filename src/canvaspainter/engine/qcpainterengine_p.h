@@ -195,9 +195,9 @@ private:
     void expandFill(float pixelSize = 1.0f, bool evenOdd = false);
     void orientEvenOddHoles(QVarLengthArray<int> *reversed);
     bool dashPaths(bool pointsTransformed, float pixelSize, float halfWidth);
-    void expandStroke(QCPaths &paths, int pathsCount, QCPoints &points,
+    void expandStroke(QCPaths &paths, int pathsCount, QCPoints &points, const QCDash *dashes,
                       float w, QCanvasPainter::LineCap cap, QCanvasPainter::LineJoin join,
-                      float miterLimit, float pixelSize = 1.0f);
+                      float miterLimit, QCStrokeData strokeData, float pixelSize = 1.0f);
     void calculateJoins(QCPaths &paths, int pathsCount, QCPoints &points,
                         float w, QCanvasPainter::LineJoin join, float miterLimit,
                         bool concaveInnerBevelsOnly = false);

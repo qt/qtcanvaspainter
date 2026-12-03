@@ -8,7 +8,8 @@
 
     Custom brushes fill and stroke shapes and text with custom shaders. They
     can implement any procedural effect: gradients and patterns, animated
-    effects, and text outlines and glows.
+    effects, text outlines and glows, and effects along strokes, such as
+    dashes and images mapped along a stroke.
 
     \section1 Writing a Brush
 
@@ -40,6 +41,37 @@
 
     See \l QCanvasCustomBrush for the shader interface, including textures,
     the shapes' bounds, and vertex shaders.
+
+    \section1 Brushes Along Strokes
+
+    When stroking, a brush knows where it is on the stroke:
+
+    \table
+    \header
+        \li Input
+        \li Description
+    \row
+        \li \c qc_strokeDistance
+        \li Distance from the start of the subpath.
+    \row
+        \li \c qc_strokeLength
+        \li Length of the subpath.
+    \row
+        \li \c qc_strokeTangent
+        \li Unit direction of the stroke.
+    \row
+        \li \c qc_strokeNormal
+        \li Unit normal, on the right-hand side of the direction.
+    \row
+        \li \c qc_strokeAcross
+        \li Position across the stroke, from -1 on the left edge to 1 on the
+            right edge.
+    \endtable
+
+    They follow the direction in which the path was drawn, and are passed
+    only to the brushes that use them. See
+    \l{QCanvasCustomBrush#Brushes Along Strokes}{Brushes Along Strokes} for
+    the details and examples.
 
     \section1 Adding the Brush to the Project
 

@@ -133,6 +133,32 @@ qt_internal_add_custom_canvas_shaders(CanvasPainter "qcshaders_v_custombrush_cus
         CUSTOM_MATRIX
 )
 
+# Variants forwarding also the stroke distance to custom brushes
+qt_internal_add_custom_canvas_shaders(CanvasPainter "qcshaders_v_strokedistance"
+    PREFIX
+        "/qcshaders"
+    OUTPUTS
+        qcpainter_strokedist.vert.qsb
+    FILES
+        engine/qcpainter.vert
+    DEFINES
+        CUSTOM_BRUSH
+        STROKE_DISTANCE
+)
+
+qt_internal_add_custom_canvas_shaders(CanvasPainter "qcshaders_v_strokedistance_custommatrix"
+    PREFIX
+        "/qcshaders"
+    OUTPUTS
+        qcpainter_strokedist_custommat.vert.qsb
+    FILES
+        engine/qcpainter.vert
+    DEFINES
+        CUSTOM_BRUSH
+        CUSTOM_MATRIX
+        STROKE_DISTANCE
+)
+
 qt_internal_add_custom_canvas_shaders(CanvasPainter "qcshaders_t"
     PREFIX
         "/qcshaders"
