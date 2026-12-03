@@ -3345,6 +3345,8 @@ void fillDebugCounters(QVariantMap *dst, const QCDebugCounters &src)
     dst->insert(QStringLiteral(u"pathGroupCount"), src.pathGroupCount);
     dst->insert(QStringLiteral(u"cachedSubpathCount"), src.cachedSubpathCount);
     dst->insert(QStringLiteral(u"cachedPathVertexDataSize"), src.cachedPathVertexDataSize);
+    dst->insert(QStringLiteral(u"pathGroupUploadSize"), src.pathGroupUploadSize);
+    dst->insert(QStringLiteral(u"pathGroupBufferRebuildCount"), src.pathGroupBufferRebuildCount);
 }
 
 } // namespace QQCanvasPainterDebugCounterUtils
