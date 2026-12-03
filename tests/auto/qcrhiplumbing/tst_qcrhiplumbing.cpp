@@ -120,6 +120,8 @@ private slots:
     void shapeDirection();
     void textLineBreaks_data();
     void textLineBreaks();
+    void cachedPathGroupUploads_data();
+    void cachedPathGroupUploads();
 
 private:
     void setWindowType(QWindow *window, QRhi::Implementation impl);
@@ -3624,6 +3626,102 @@ void tst_CanvasRhiRendering::zeroSizeCurves()
     for (bool stroke : { false, true }) {
         QCOMPARE(cachedSize(circle, stroke), cachedSize(point, stroke));
         QCOMPARE(cachedSize(cornerWithCurve, stroke), cachedSize(corner, stroke));
+    }
+}
+
+void tst_CanvasRhiRendering::cachedPathGroupUploads_data()
+{
+    rhiTestData();
+}
+
+// A path group drawn by many passes of a frame, as with many items sharing a
+// painter: a new entry uploads only its own data, without making the buffers
+// again, and the draws of the earlier passes keep their data
+void tst_CanvasRhiRendering::cachedPathGroupUploads()
+{
+    QFETCH(QRhi::Implementation, impl);
+    QFETCH(QRhiInitParams *, initParams);
+
+    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
+    if (!rhi)
+        QSKIP("Failed to create QRhi, skip");
+
+    constexpr int passCount = 6;
+    std::vector<RenderTargetPtr> rts;
+    for (int i = 0; i < passCount; ++i) {
+        rts.push_back(createRenderTarget(rhi.get()));
+        QVERIFY(rts.back());
+    }
+    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
+    QCanvasPainter *painter = factory->create(rhi.get());
+    QVERIFY(painter);
+    QCanvasRhiPaintDriver *pd = factory->paintDriver();
+    QCPainterEngine *engine = QCanvasPainterPrivate::get(painter)->m_renderer->engine();
+
+    // L shapes, not convex, so that the fills use indices. Each of another
+    // size, so that a draw using the data of another entry shows.
+    auto halfSize = [](int i) { return 12 + 8 * i; };
+    QList<QCanvasPath> paths(passCount);
+    for (int i = 0; i < passCount; ++i) {
+        const float h = halfSize(i);
+        paths[i].moveTo(-h, -h);
+        paths[i].lineTo(h, -h);
+        paths[i].lineTo(h, 0);
+        paths[i].lineTo(0, 0);
+        paths[i].lineTo(0, h);
+        paths[i].lineTo(-h, h);
+        paths[i].closePath();
+    }
+    auto scaleAt = [](int frame, int i) { return i == frame % passCount ? 2 : 1; };
+
+    for (int frame = 0; frame < 8; ++frame) {
+        QRhiCommandBuffer *cb;
+        rhi->beginOffscreenFrame(&cb);
+        pd->resetForNewFrame();
+        for (int i = 0; i < passCount; ++i) {
+            pd->beginPaint(cb, rts[i]->rt);
+            painter->setAntialias(1.0);
+            painter->resetTransform();
+            painter->translate(200 + 100 * i, 200);
+            // One path at a time is drawn at twice the scale, and the one before
+            // it back at 1, which makes new data and removes the old scales
+            painter->scale(scaleAt(frame, i));
+            painter->setFillStyle(Qt::white);
+            painter->fill(paths[i], 0);
+            painter->setStrokeStyle(Qt::red);
+            painter->setLineWidth(4.0);
+            painter->stroke(paths[i], 0);
+            pd->endPaint();
+        }
+        rhi->endOffscreenFrame();
+        engine->syncDebugCounters();
+        const QCDebugCounters &dc(engine->debugCounters());
+        const QString message = QStringLiteral("frame %1: uploaded %2 bytes, %3 rebuilds, %4 bytes cached")
+                                        .arg(frame).arg(dc.pathGroupUploadSize)
+                                        .arg(dc.pathGroupBufferRebuildCount)
+                                        .arg(dc.cachedPathVertexDataSize);
+        if (frame >= 2) {
+            // Only the data of the path at a new scale, not the whole group
+            QVERIFY2(dc.pathGroupBufferRebuildCount == 0, qPrintable(message));
+            QVERIFY2(dc.pathGroupUploadSize > 0, qPrintable(message));
+            QVERIFY2(dc.pathGroupUploadSize < dc.cachedPathVertexDataSize / 2, qPrintable(message));
+        }
+        if (impl == QRhi::Null)
+            continue;
+        for (int i = 0; i < passCount; ++i) {
+            const QImage image = imageFromReadback(rhi.get(), rts[i]->tex);
+            const QString pass = message + QStringLiteral(", pass %1").arg(i);
+            const int x = 200 + 100 * i;
+            const int y = 200;
+            // The left edge, where the size and the scale show
+            const int edge = x - halfSize(i) * scaleAt(frame, i);
+            QVERIFY2(testColor(image, edge + 8, y - 6, Qt::white), qPrintable(pass));
+            QVERIFY2(testColor(image, edge, y - 6, Qt::red), qPrintable(pass));
+            QVERIFY2(testColor(image, edge - 8, y - 6, Qt::black), qPrintable(pass));
+            // Outside the L, inside its bounds
+            const int notch = halfSize(i) * scaleAt(frame, i) / 2;
+            QVERIFY2(testColor(image, x + notch, y + notch, Qt::black), qPrintable(pass));
+        }
     }
 }
 

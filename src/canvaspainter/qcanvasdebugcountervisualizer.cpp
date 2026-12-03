@@ -104,8 +104,9 @@ void QCanvasDebugCounterVisualizer::paint(QCanvasPainter *painter, float width, 
                              .arg(debugCounters.imageCount).arg(debugCounters.imageMemoryUsage).arg(m_debugMsElapsed);
     painter->fillText(debugText7, margin, textY);
     textY += fontSize + margin;
-    QString debugText8 = QStringLiteral("PATH CACHE: %1 groups, %2 subpaths (%3 kB)")
-                             .arg(debugCounters.pathGroupCount).arg(debugCounters.cachedSubpathCount).arg(debugCounters.cachedPathVertexDataSize / 1000);
+    QString debugText8 = QStringLiteral("PATH CACHE: %1 groups, %2 subpaths (%3 kB), %4 kB uploaded, %5 rebuilds")
+                             .arg(debugCounters.pathGroupCount).arg(debugCounters.cachedSubpathCount).arg(debugCounters.cachedPathVertexDataSize / 1000)
+                             .arg(debugCounters.pathGroupUploadSize / 1000).arg(debugCounters.pathGroupBufferRebuildCount);
     painter->fillText(debugText8, margin, textY);
 }
 

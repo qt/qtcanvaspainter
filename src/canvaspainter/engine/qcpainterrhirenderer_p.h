@@ -39,6 +39,7 @@ struct QCRHISamplerDesc;
 struct QCRHICall;
 struct QCRHIPath;
 struct QCRHICommonUniforms;
+struct QCRhiCachedPathGroup;
 class QCanvasPath;
 class QCanvasBrushProgram;
 
@@ -243,6 +244,7 @@ private:
     int allocVerts(int count);
     int allocIndices(int count);
     int allocCommonUniforms(int count);
+    bool updatePathGroupBuffers(int group, QCRhiCachedPathGroup *cpg, QRhiResourceUpdateBatch *u);
 
     QCRHICommonUniforms *uniformPtr(int i) const;
     QCanvasCustomBrushPrivate::CommonUniforms *customUniformPtr(int i) const;
@@ -290,6 +292,8 @@ private:
     int logFillTriCount = 0;
     int logStrokeTriCount = 0;
     int logTextTriCount = 0;
+    int logPathGroupUploadSize = 0;
+    int logPathGroupRebuildCount = 0;
 };
 
 Q_DECLARE_OPERATORS_FOR_FLAGS(QCPainterRhiRenderer::RenderFlags)

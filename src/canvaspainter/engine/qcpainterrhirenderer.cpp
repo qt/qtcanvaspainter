@@ -435,9 +435,9 @@ struct QCRhiCachedPathFillData
     int stripCount = 0;
     int stripTriangleCount = 0;
     quint64 lastUsedFrame = 0; // see QCRHIContext::frameCount
-    quint64 entryId;
-    int indexCount;
-    bool isConvex;
+    quint64 entryId = 0; // in QCRhiCachedPathGroup::fillEntries
+    int indexCount = 0;
+    bool isConvex = false;
 };
 
 struct QCRhiCachedPathStrokeData
@@ -448,7 +448,7 @@ struct QCRhiCachedPathStrokeData
     int stripCount = 0; // the strips of the paths, at the start of verts
     int stripTriangleCount = 0;
     quint64 lastUsedFrame = 0; // see QCRHIContext::frameCount
-    quint64 entryId;
+    quint64 entryId = 0; // in QCRhiCachedPathGroup::strokeEntries
 };
 
 struct QCRhiCachedPath
@@ -457,27 +457,195 @@ struct QCRhiCachedPath
     QHash<QCCachedPathStrokeProperties, QCRhiCachedPathStrokeData> stroke;
 };
 
+// The space of a buffer of a path group. The data of an entry keeps its place
+// until the entry is removed, so that a new entry uploads only its own data,
+// and the draws recorded in the earlier passes of the frame stay valid. The
+// offsets and sizes are in elements of the buffer.
+struct QCRhiGroupBuffer
+{
+    struct Range {
+        quint32 offset;
+        quint32 size;
+    };
+    QRhiBuffer *buf = nullptr;
+    quint32 capacity = 0;
+    quint32 top = 0; // the end of the used space
+    QList<Range> free; // below top, sorted, not adjacent to each other
+
+    // Returns the offset of the space for size elements, or -1 when it doesn't fit
+    qint64 alloc(quint32 size)
+    {
+        if (size == 0)
+            return 0;
+        for (qsizetype i = 0; i < free.size(); ++i) {
+            Range &r = free[i];
+            if (r.size >= size) {
+                const quint32 offset = r.offset;
+                r.offset += size;
+                r.size -= size;
+                if (r.size == 0)
+                    free.removeAt(i);
+                return offset;
+            }
+        }
+        if (capacity - top < size)
+            return -1;
+        top += size;
+        return top - size;
+    }
+
+    void release(quint32 offset, quint32 size)
+    {
+        if (size == 0)
+            return;
+        auto it = std::lower_bound(free.begin(), free.end(), offset,
+                                   [](const Range &r, quint32 o) { return r.offset < o; });
+        qsizetype i = it - free.begin();
+        free.insert(i, { offset, size });
+        if (i + 1 < free.size() && free[i].offset + free[i].size == free[i + 1].offset) {
+            free[i].size += free[i + 1].size;
+            free.removeAt(i + 1);
+        }
+        if (i > 0 && free[i - 1].offset + free[i - 1].size == free[i].offset) {
+            free[i - 1].size += free[i].size;
+            free.removeAt(i);
+            --i;
+        }
+        if (free[i].offset + free[i].size == top) {
+            top = free[i].offset;
+            free.removeAt(i);
+        }
+    }
+
+    // Takes the empty newBuf in place of buf. The old buffer is released at
+    // the end of the frame, as the earlier passes of the frame may draw from it.
+    void replace(QRhiBuffer *newBuf, quint32 newCapacity)
+    {
+        if (buf)
+            buf->deleteLater();
+        buf = newBuf;
+        capacity = newCapacity;
+        top = 0;
+        free.clear();
+    }
+};
+
+// The data of a cached fill in the buffers. The vectors share the data of
+// QCRhiCachedPathFillData, and keep it when the entry is replaced or removed,
+// until the data is no longer drawn.
+struct QCRhiGroupFillEntry
+{
+    QVector<QCVertex> verts;
+    QVector<QCRHIPath> paths; // for the indices
+    quint32 indexCount = 0;
+    qint64 vertexOffset = -1; // -1 until placed in the buffers
+    qint64 indexOffset = -1;
+    quint64 removedFrame = 0; // 0 while in use
+};
+
+struct QCRhiGroupStrokeEntry
+{
+    QVector<QCVertex> verts;
+    qint64 vertexOffset = -1;
+    quint64 removedFrame = 0;
+};
+
 struct QCRhiCachedPathGroup
 {
     QHash<uint, QCRhiCachedPath> cachedPaths;
     qsizetype totalSubpathCount = 0;
     qsizetype cachedVertexDataBytes = 0;
 
-    QRhiBuffer *fillVertexBuffer = nullptr;
-    QRhiBuffer *fillIndexBuffer = nullptr;
-    QRhiBuffer *strokeVertexBuffer = nullptr;
+    QHash<quint64, QCRhiGroupFillEntry> fillEntries;
+    QHash<quint64, QCRhiGroupStrokeEntry> strokeEntries;
+    QList<quint64> pendingFills; // not placed yet
+    QList<quint64> pendingStrokes;
+    QList<quint64> removedFills; // see reclaim()
+    QList<quint64> removedStrokes;
+    QCRhiGroupBuffer fillVertices;
+    QCRhiGroupBuffer fillIndices;
+    QCRhiGroupBuffer strokeVertices;
+    quint64 idGen = 1; // 0 is no entry
 
-    bool fillBuffersNeedUpdate = false;
-    bool strokeBufferNeedsUpdate = false;
-    bool fillBuffersReusableInCurrentFrame = true;
-    bool strokeBufferReusableInCurrentFrame = true;
-    struct FillBufferOffsets {
-        int vertexOffset;
-        int indexOffset;
-    };
-    QHash<quint64, FillBufferOffsets> fillBufferOffsetAdjust;
-    QHash<quint64, int> strokeVertexBufferOffsetAdjust;
-    quint64 idGen = 0;
+    quint64 addFill(const QCRhiCachedPathFillData &d)
+    {
+        const quint64 id = idGen++;
+        fillEntries.insert(id, { d.verts, d.paths, quint32(d.indexCount) });
+        pendingFills.append(id);
+        return id;
+    }
+    quint64 addStroke(const QCRhiCachedPathStrokeData &d)
+    {
+        const quint64 id = idGen++;
+        strokeEntries.insert(id, { d.verts });
+        pendingStrokes.append(id);
+        return id;
+    }
+    // The data stays in the buffers until reclaim(), as the earlier draws of
+    // the frame may use it
+    void remove(const QCRhiCachedPathFillData &d, quint64 frame)
+    {
+        auto it = fillEntries.find(d.entryId);
+        if (it != fillEntries.end() && !it->removedFrame) {
+            it->removedFrame = frame;
+            removedFills.append(d.entryId);
+        }
+    }
+    void remove(const QCRhiCachedPathStrokeData &d, quint64 frame)
+    {
+        auto it = strokeEntries.find(d.entryId);
+        if (it != strokeEntries.end() && !it->removedFrame) {
+            it->removedFrame = frame;
+            removedStrokes.append(d.entryId);
+        }
+    }
+    // Frees the space of the entries removed before frame lastFrameToKeep.
+    // The lists are in the order of removal, so only their start is checked.
+    void reclaim(quint64 lastFrameToKeep)
+    {
+        qsizetype n = 0;
+        for (; n < removedFills.size(); ++n) {
+            auto it = fillEntries.find(removedFills.at(n));
+            if (it->removedFrame >= lastFrameToKeep)
+                break;
+            if (it->vertexOffset >= 0) {
+                fillVertices.release(it->vertexOffset, it->verts.size());
+                fillIndices.release(it->indexOffset, it->indexCount);
+            }
+            fillEntries.erase(it);
+        }
+        removedFills.remove(0, n);
+        n = 0;
+        for (; n < removedStrokes.size(); ++n) {
+            auto it = strokeEntries.find(removedStrokes.at(n));
+            if (it->removedFrame >= lastFrameToKeep)
+                break;
+            if (it->vertexOffset >= 0)
+                strokeVertices.release(it->vertexOffset, it->verts.size());
+            strokeEntries.erase(it);
+        }
+        removedStrokes.remove(0, n);
+    }
+    // Frees the space given to the pending entries, when making a buffer failed
+    void unplacePending()
+    {
+        for (quint64 id : std::as_const(pendingFills)) {
+            auto it = fillEntries.find(id);
+            if (it != fillEntries.end() && it->vertexOffset >= 0) {
+                fillVertices.release(it->vertexOffset, it->verts.size());
+                fillIndices.release(it->indexOffset, it->indexCount);
+                it->vertexOffset = -1;
+                it->indexOffset = -1;
+            }
+        }
+        for (quint64 id : std::as_const(pendingStrokes)) {
+            auto it = strokeEntries.find(id);
+            if (it != strokeEntries.end() && it->vertexOffset >= 0) {
+                strokeVertices.release(it->vertexOffset, it->verts.size());
+                it->vertexOffset = -1;
+            }
+        }
+    }
 };
 
 // The antialiasing that the user set, as the width depends on the device
@@ -513,25 +681,22 @@ static bool isSameStyle(const QCCachedPathStrokeProperties &a, const QCCachedPat
 // two stroke widths, doesn't make the data again every time. The data that the
 // earlier passes of the frame use is kept too, so that drawing the path at
 // different scales in the same frame, for example into an offscreen canvas and
-// with a shared painter, doesn't make the data again at every pass. Returns
-// true when something is removed.
+// with a shared painter, doesn't make the data again at every pass.
 template <typename Properties, typename Data, typename SubpathCount>
-static bool removeUnusedScales(QHash<Properties, Data> *cache, const Properties &props,
+static void removeUnusedScales(QHash<Properties, Data> *cache, const Properties &props,
                                quint64 frame, QCRhiCachedPathGroup *cpg,
                                SubpathCount subpathCount)
 {
-    bool removed = false;
     for (auto it = cache->begin(); it != cache->end();) {
         if (it.key().scale != 0.0f && it->lastUsedFrame != frame && isSameStyle(it.key(), props)) {
             cpg->cachedVertexDataBytes -= it->verts.size() * sizeof(QCVertex);
             cpg->totalSubpathCount -= subpathCount(*it);
+            cpg->remove(*it, frame);
             it = cache->erase(it);
-            removed = true;
         } else {
             ++it;
         }
     }
-    return removed;
 }
 
 struct QCRHIContext
@@ -1745,10 +1910,8 @@ void QCPainterRhiRenderer::renderFill(const QCPaint &paint, const QCState &state
         QCRhiCachedPath *cp = &cpg->cachedPaths[QCanvasPathPrivate::get(pti.canvasPath)->serialNumber];
         const QCCachedPathFillProperties fillProps = fillCacheProps(state, fillRule);
         if (fillProps.scale != 0.0f && !cp->fill.contains(fillProps)) {
-            if (removeUnusedScales(&cp->fill, fillProps, rhiCtx->frameCount, cpg,
-                                   [](const QCRhiCachedPathFillData &d) { return d.paths.count(); })) {
-                cpg->fillBuffersNeedUpdate = true;
-            }
+            removeUnusedScales(&cp->fill, fillProps, rhiCtx->frameCount, cpg,
+                               [](const QCRhiCachedPathFillData &d) { return d.paths.count(); });
         }
         QCRhiCachedPathFillData *cpf = &cp->fill[fillProps];
         cpf->lastUsedFrame = rhiCtx->frameCount;
@@ -1756,7 +1919,7 @@ void QCPainterRhiRenderer::renderFill(const QCPaint &paint, const QCState &state
         if (pti.updateData.has_value()) {
             // The cached vertex data in cp is stale. Update it from ctx.vertices.
 
-            cpf->entryId = cpg->idGen++;
+            cpg->remove(*cpf, rhiCtx->frameCount);
             cpf->version = QCRhiCachedPathVersion::of(QCanvasPathPrivate::get(pti.canvasPath));
             cpf->isConvex = (pti.updateData->pathsCount == 1 && pti.updateData->paths.first().isConvex);
             const int triangleCount = cpf->isConvex ? 0 : call->triangleCount;
@@ -1804,21 +1967,21 @@ void QCPainterRhiRenderer::renderFill(const QCPaint &paint, const QCState &state
                 setVert(&quad[3], bounds.x(), bounds.y(), 0.5f, 1.0f);
             }
 
-            cpg->fillBuffersNeedUpdate = true;
+            cpf->entryId = cpg->addFill(*cpf);
         }
 
         if (cpf->isConvex) {
             call->type = CallConvexFill;
             call->triangleCount = 0;
         } else {
-            call->triangleOffset = cpf->verts.count() - FILL_QUAD_VERTEX_COUNT; // will need to be adjusted by cpg.fillVertexBufferOffsetAdjust[id]
+            call->triangleOffset = cpf->verts.count() - FILL_QUAD_VERTEX_COUNT; // offset by the place of the entry
         }
 
         call->pathGroup = pti.pathGroup;
         call->pathGroupEntryId = cpf->entryId;
         call->mirrored = state.transform.determinant() < 0.0;
         call->indexCount = cpf->indexCount;
-        call->indexOffset = 0; // will need to be adjusted by cpg.fillIndexBufferOffsetAdjust[id]
+        call->indexOffset = 0; // offset by the place of the entry
         call->stripOffset = cpf->stripOffset; // adjusted like triangleOffset
         call->stripCount = cpf->stripCount;
         call->stripTriangleCount = cpf->stripTriangleCount;
@@ -1936,10 +2099,8 @@ void QCPainterRhiRenderer::renderStroke(const QCPaint &paint, const QCState &sta
         QCRhiCachedPath *cp = &cpg->cachedPaths[QCanvasPathPrivate::get(pti.canvasPath)->serialNumber];
         const QCCachedPathStrokeProperties strokeProps = strokeCacheProps(state);
         if (strokeProps.scale != 0.0f && !cp->stroke.contains(strokeProps)) {
-            if (removeUnusedScales(&cp->stroke, strokeProps, rhiCtx->frameCount, cpg,
-                                   [](const QCRhiCachedPathStrokeData &d) { return d.subpathCount; })) {
-                cpg->strokeBufferNeedsUpdate = true;
-            }
+            removeUnusedScales(&cp->stroke, strokeProps, rhiCtx->frameCount, cpg,
+                               [](const QCRhiCachedPathStrokeData &d) { return d.subpathCount; });
         }
         QCRhiCachedPathStrokeData *cps = &cp->stroke[strokeProps];
         cps->lastUsedFrame = rhiCtx->frameCount;
@@ -1947,7 +2108,8 @@ void QCPainterRhiRenderer::renderStroke(const QCPaint &paint, const QCState &sta
         if (pti.updateData.has_value()) {
             // The cached vertex data in cp is stale. Update it from ctx.vertices.
 
-            cps->entryId = cpg->idGen++;
+            // The earlier calls of the frame keep drawing the old data
+            cpg->remove(*cps, rhiCtx->frameCount);
             cps->version = QCRhiCachedPathVersion::of(QCanvasPathPrivate::get(pti.canvasPath));
 
             const int vertsCount = maxVertCount(pti.updateData->paths, pti.updateData->pathsCount);
@@ -1965,13 +2127,13 @@ void QCPainterRhiRenderer::renderStroke(const QCPaint &paint, const QCState &sta
                                          preparedPaths, pti.updateData->pathsCount,
                                          &cps->stripTriangleCount);
 
-            cpg->strokeBufferNeedsUpdate = true;
+            cps->entryId = cpg->addStroke(*cps);
         }
 
         call->pathGroup = pti.pathGroup;
         call->pathGroupEntryId = cps->entryId;
         call->mirrored = state.transform.determinant() < 0.0;
-        call->stripOffset = 0; // adjusted by cpg.strokeVertexBufferOffsetAdjust[id]
+        call->stripOffset = 0; // offset by the place of the entry
         call->stripCount = cps->stripCount;
         call->stripTriangleCount = cps->stripTriangleCount;
     }
@@ -2211,6 +2373,173 @@ void QCPainterRhiRenderer::beginPrepare(QRhiCommandBuffer *cb,
          than 0x80 -> 0x80)
 */
 
+// The indices of the fill triangles of an entry, after its vertices are placed
+static void writeFillIndices(uint32_t *dst, const QCRhiGroupFillEntry &e)
+{
+    const uint32_t base = uint32_t(e.vertexOffset);
+    for (const QCRHIPath &path : e.paths) {
+        for (int j = 2; j < path.fillCount; j++) {
+            *dst++ = base + path.fillOffset;
+            *dst++ = base + path.fillOffset + j - 1;
+            *dst++ = base + path.fillOffset + j;
+        }
+    }
+}
+
+// Makes a buffer for a path group, or returns null when it fails
+static QRhiBuffer *newGroupBuffer(QRhi *rhi, QRhiBuffer::UsageFlags usage, quint32 size, int group,
+                                  const char *kind)
+{
+    QRhiBuffer *buf = rhi->newBuffer(QRhiBuffer::Static, usage, size);
+    buf->setName(QByteArrayLiteral("qc path group ") + QByteArray::number(group) + ' ' + kind);
+    if (!buf->create()) {
+        qWarning("Failed to create path group %s buffer", kind);
+        delete buf;
+        return nullptr;
+    }
+    return buf;
+}
+
+// Places the new entries of path group cpg in its buffers and uploads only
+// their data. When an entry doesn't fit, or a buffer is missing, the buffer is
+// made again, twice the size of all the entries, with all of them.
+bool QCPainterRhiRenderer::updatePathGroupBuffers(int group, QCRhiCachedPathGroup *cpg,
+                                                  QRhiResourceUpdateBatch *u)
+{
+    // Place the new entries first, so that nothing is uploaded into a buffer
+    // that is then made again
+    bool rebuildFills = !cpg->fillEntries.isEmpty() && !cpg->fillVertices.buf;
+    for (quint64 id : std::as_const(cpg->pendingFills)) {
+        auto it = cpg->fillEntries.find(id);
+        if (rebuildFills || it == cpg->fillEntries.end())
+            continue;
+        const qint64 v = cpg->fillVertices.alloc(it->verts.size());
+        const qint64 i = v >= 0 ? cpg->fillIndices.alloc(it->indexCount) : -1;
+        if (i < 0) {
+            if (v >= 0)
+                cpg->fillVertices.release(v, it->verts.size());
+            rebuildFills = true;
+            continue;
+        }
+        it->vertexOffset = v;
+        it->indexOffset = i;
+    }
+    bool rebuildStrokes = !cpg->strokeEntries.isEmpty() && !cpg->strokeVertices.buf;
+    for (quint64 id : std::as_const(cpg->pendingStrokes)) {
+        auto it = cpg->strokeEntries.find(id);
+        if (rebuildStrokes || it == cpg->strokeEntries.end())
+            continue;
+        it->vertexOffset = cpg->strokeVertices.alloc(it->verts.size());
+        rebuildStrokes = it->vertexOffset < 0;
+    }
+
+    // Make all the new buffers before replacing any, so that a failure leaves
+    // the group as it was, to try again in the next pass
+    struct Replacement {
+        QCRhiGroupBuffer *target;
+        quint32 count; // of all the entries
+        quint32 elementSize;
+        QRhiBuffer::UsageFlags usage;
+        const char *kind;
+        QRhiBuffer *buf = nullptr;
+    };
+    QVarLengthArray<Replacement, 3> replacements;
+    quint32 fillVertexCount = 0;
+    quint32 fillIndexCount = 0;
+    quint32 strokeVertexCount = 0;
+    if (rebuildFills) {
+        for (const QCRhiGroupFillEntry &e : std::as_const(cpg->fillEntries)) {
+            fillVertexCount += e.verts.size();
+            fillIndexCount += e.indexCount;
+        }
+        replacements.append({ &cpg->fillVertices, fillVertexCount, sizeof(QCVertex),
+                              QRhiBuffer::VertexBuffer, "fill vbuf" });
+        replacements.append({ &cpg->fillIndices, fillIndexCount, sizeof(uint32_t),
+                              QRhiBuffer::IndexBuffer, "fill ibuf" });
+    }
+    if (rebuildStrokes) {
+        for (const QCRhiGroupStrokeEntry &e : std::as_const(cpg->strokeEntries))
+            strokeVertexCount += e.verts.size();
+        replacements.append({ &cpg->strokeVertices, strokeVertexCount, sizeof(QCVertex),
+                              QRhiBuffer::VertexBuffer, "stroke vbuf" });
+    }
+    constexpr quint32 minBytes = 16384;
+    for (Replacement &r : replacements) {
+        const quint32 capacity = std::max(minBytes / r.elementSize, r.count * 2);
+        r.buf = newGroupBuffer(rhiCtx->rhi, r.usage, capacity * r.elementSize, group, r.kind);
+        if (!r.buf) {
+            for (const Replacement &made : std::as_const(replacements))
+                delete made.buf;
+            cpg->unplacePending();
+            return false;
+        }
+    }
+    for (const Replacement &r : std::as_const(replacements))
+        r.target->replace(r.buf, r.buf->size() / r.elementSize);
+
+    auto upload = [&](QRhiBuffer *buf, size_t offset, size_t size, const void *data) {
+        if (size > 0) {
+            u->uploadStaticBuffer(buf, quint32(offset), quint32(size), data);
+            logPathGroupUploadSize += int(size);
+        }
+    };
+    auto uploadAll = [&](QRhiBuffer *buf, QByteArray data) {
+        logPathGroupUploadSize += int(data.size());
+        u->uploadStaticBuffer(buf, 0, std::move(data));
+    };
+
+    // Fills
+    if (rebuildFills) {
+        QByteArray vertexData(fillVertexCount * sizeof(QCVertex), Qt::Uninitialized);
+        QByteArray indexData(fillIndexCount * sizeof(uint32_t), Qt::Uninitialized);
+        for (QCRhiGroupFillEntry &e : cpg->fillEntries) {
+            e.vertexOffset = cpg->fillVertices.alloc(e.verts.size());
+            e.indexOffset = cpg->fillIndices.alloc(e.indexCount);
+            memcpy(vertexData.data() + e.vertexOffset * sizeof(QCVertex), e.verts.constData(),
+                   e.verts.size() * sizeof(QCVertex));
+            writeFillIndices(reinterpret_cast<uint32_t *>(indexData.data()) + e.indexOffset, e);
+        }
+        uploadAll(cpg->fillVertices.buf, std::move(vertexData));
+        uploadAll(cpg->fillIndices.buf, std::move(indexData));
+        ++logPathGroupRebuildCount;
+    } else {
+        for (quint64 id : std::as_const(cpg->pendingFills)) {
+            auto it = cpg->fillEntries.constFind(id);
+            if (it == cpg->fillEntries.cend())
+                continue;
+            upload(cpg->fillVertices.buf, it->vertexOffset * sizeof(QCVertex),
+                   it->verts.size() * sizeof(QCVertex), it->verts.constData());
+            QVarLengthArray<uint32_t, 256> indices(it->indexCount);
+            writeFillIndices(indices.data(), *it);
+            upload(cpg->fillIndices.buf, it->indexOffset * sizeof(uint32_t),
+                   it->indexCount * sizeof(uint32_t), indices.constData());
+        }
+    }
+
+    // Strokes
+    if (rebuildStrokes) {
+        QByteArray vertexData(strokeVertexCount * sizeof(QCVertex), Qt::Uninitialized);
+        for (QCRhiGroupStrokeEntry &e : cpg->strokeEntries) {
+            e.vertexOffset = cpg->strokeVertices.alloc(e.verts.size());
+            memcpy(vertexData.data() + e.vertexOffset * sizeof(QCVertex), e.verts.constData(),
+                   e.verts.size() * sizeof(QCVertex));
+        }
+        uploadAll(cpg->strokeVertices.buf, std::move(vertexData));
+        ++logPathGroupRebuildCount;
+    } else {
+        for (quint64 id : std::as_const(cpg->pendingStrokes)) {
+            auto it = cpg->strokeEntries.constFind(id);
+            if (it == cpg->strokeEntries.cend())
+                continue;
+            upload(cpg->strokeVertices.buf, it->vertexOffset * sizeof(QCVertex),
+                   it->verts.size() * sizeof(QCVertex), it->verts.constData());
+        }
+    }
+    cpg->pendingFills.clear();
+    cpg->pendingStrokes.clear();
+    return true;
+}
+
 void QCPainterRhiRenderer::endPrepare()
 {
     rhiCtx->cb->debugMarkBegin("QCanvasPainter prep"_ba);
@@ -2289,136 +2618,18 @@ void QCPainterRhiRenderer::endPrepare()
             u->uploadStaticBuffer(ppd->indexBuffer, 0, sizeOfIBuf, rhiCtx->indices.constData());
         }
 
+        // The space of the data removed in the earlier frames is free once the
+        // GPU no longer reads it. Without the uploads on the GPU timeline, an
+        // upload could overwrite data that the frames in flight still read.
+        quint64 keepFrom = rhiCtx->frameCount;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 13, 0)
+        if (!rhiCtx->rhi->isFeatureSupported(QRhi::StaticBuffersOnGpuTimeline))
+#endif
+            keepFrom -= std::min<quint64>(keepFrom, rhiCtx->rhi->resourceLimit(QRhi::FramesInFlight));
         for (auto it = rhiCtx->cachedPathGroups.begin(), end = rhiCtx->cachedPathGroups.end(); it != end; ++it) {
-            QCRhiCachedPathGroup &cpg(*it);
-
-            if (cpg.fillBuffersNeedUpdate) {
-                cpg.fillBuffersNeedUpdate = false;
-                quint32 vbufSize = 0;
-                quint32 ibufSize = 0;
-                for (const QCRhiCachedPath &cp : std::as_const(cpg.cachedPaths)) {
-                    for (const QCRhiCachedPathFillData &cpf : cp.fill) {
-                        vbufSize += quint32(cpf.verts.count() * sizeof(QCVertex));
-                        ibufSize += quint32(cpf.indexCount * sizeof(uint32_t));
-                    }
-                }
-
-                if (!cpg.fillBuffersReusableInCurrentFrame) {
-                    // The buffer may still be bound in an earlier pass of the current
-                    // frame (another widget/item drawing via the same shared painter).
-                    // Defer destruction to end-of-frame with deleteLater(); new buffers
-                    // are created below. Path group buffers are not duplicated per pass
-                    // (unlike the main vertex/index buffers in PerPassData) because they
-                    // are designed to persist across frames. The set of widgets/items
-                    // sharing a painter can change between frames, so a stable per-pass
-                    // slot assignment is not viable.
-                    if (cpg.fillVertexBuffer) {
-                        cpg.fillVertexBuffer->deleteLater();
-                        cpg.fillVertexBuffer = nullptr;
-                    }
-                    if (cpg.fillIndexBuffer) {
-                        cpg.fillIndexBuffer->deleteLater();
-                        cpg.fillIndexBuffer = nullptr;
-                    }
-                } else {
-                    cpg.fillBuffersReusableInCurrentFrame = false;
-                }
-
-                if (!cpg.fillVertexBuffer) {
-                    cpg.fillVertexBuffer = rhiCtx->rhi->newBuffer(QRhiBuffer::Static, QRhiBuffer::VertexBuffer, std::max(16384u, vbufSize));
-                    const QString bufResName = QString::asprintf("qc path group %d fill vbuf", it.key());
-                    cpg.fillVertexBuffer->setName(bufResName.toLatin1());
-                    if (!cpg.fillVertexBuffer->create()) {
-                        qWarning("Failed to create path group vertex buffer");
-                        return;
-                    }
-                }
-
-                if (!cpg.fillIndexBuffer) {
-                    cpg.fillIndexBuffer = rhiCtx->rhi->newBuffer(QRhiBuffer::Static, QRhiBuffer::IndexBuffer, std::max(16384u, ibufSize));
-                    const QString bufResName = QString::asprintf("qc path group %d fill ibuf", it.key());
-                    cpg.fillIndexBuffer->setName(bufResName.toLatin1());
-                    if (!cpg.fillIndexBuffer->create()) {
-                        qWarning("Failed to create path group index buffer");
-                        return;
-                    }
-                }
-
-                ensureBufferCapacity(&cpg.fillVertexBuffer, vbufSize, overAllocate);
-                ensureBufferCapacity(&cpg.fillIndexBuffer, ibufSize, overAllocate);
-
-                QByteArray indexBufData(ibufSize, Qt::Uninitialized);
-                uint32_t *indexBase = reinterpret_cast<uint32_t *>(indexBufData.data());
-                uint32_t *indexPtr = indexBase;
-
-                cpg.fillBufferOffsetAdjust.clear();
-                int vertOffset = 0; // in vertices, not bytes
-                for (const QCRhiCachedPath &cp : std::as_const(cpg.cachedPaths)) {
-                    for (const QCRhiCachedPathFillData &cpf : cp.fill) {
-                        const int vertCount = cpf.verts.count();
-                        const quint32 byteSize = quint32(vertCount * sizeof(QCVertex));
-                        u->uploadStaticBuffer(cpg.fillVertexBuffer, vertOffset * sizeof(QCVertex), byteSize, cpf.verts.constData());
-                        cpg.fillBufferOffsetAdjust[cpf.entryId] = { vertOffset, int(indexPtr - indexBase) };
-                        int baseVertexIndex = vertOffset;
-                        for (const QCRHIPath &path : cpf.paths) {
-                            if (path.fillCount > 2) {
-                                for (int j = 2; j < path.fillCount; j++) {
-                                    *indexPtr++ = baseVertexIndex + path.fillOffset;
-                                    *indexPtr++ = baseVertexIndex + path.fillOffset + j - 1;
-                                    *indexPtr++ = baseVertexIndex + path.fillOffset + j;
-                                }
-                            }
-                        }
-                        vertOffset += vertCount;
-                    }
-                }
-
-                u->uploadStaticBuffer(cpg.fillIndexBuffer, 0, indexBufData);
-            }
-
-            if (cpg.strokeBufferNeedsUpdate) {
-                cpg.strokeBufferNeedsUpdate = false;
-                quint32 vbufSize = 0;
-                for (const QCRhiCachedPath &cp : std::as_const(cpg.cachedPaths)) {
-                    for (const QCRhiCachedPathStrokeData &cps : cp.stroke)
-                        vbufSize += quint32(cps.verts.count() * sizeof(QCVertex));
-                }
-
-                if (!cpg.strokeBufferReusableInCurrentFrame) {
-                    if (cpg.strokeVertexBuffer) {
-                        // Delete only at the end of the frame, might be in use
-                        // already in the current frame by an earlier "pass"
-                        // (i.e., another item/widget with shared painter)
-                        cpg.strokeVertexBuffer->deleteLater();
-                        cpg.strokeVertexBuffer = nullptr;
-                    }
-                } else {
-                    cpg.strokeBufferReusableInCurrentFrame = false;
-                }
-
-                if (!cpg.strokeVertexBuffer) {
-                    cpg.strokeVertexBuffer = rhiCtx->rhi->newBuffer(QRhiBuffer::Static, QRhiBuffer::VertexBuffer, std::max(16384u, vbufSize));
-                    const QString bufResName = QString::asprintf("qc path group %d stroke vbuf", it.key());
-                    cpg.strokeVertexBuffer->setName(bufResName.toLatin1());
-                    if (!cpg.strokeVertexBuffer->create()) {
-                        qWarning("Failed to create path group vertex buffer");
-                        return;
-                    }
-                }
-
-                ensureBufferCapacity(&cpg.strokeVertexBuffer, vbufSize, overAllocate);
-                cpg.strokeVertexBufferOffsetAdjust.clear();
-                int vertOffset = 0; // in vertices, not bytes
-                for (const QCRhiCachedPath &cp : std::as_const(cpg.cachedPaths)) {
-                    for (const QCRhiCachedPathStrokeData &cps : cp.stroke) {
-                        const int vertCount = cps.verts.count();
-                        const quint32 byteSize = quint32(vertCount * sizeof(QCVertex));
-                        u->uploadStaticBuffer(cpg.strokeVertexBuffer, vertOffset * sizeof(QCVertex), byteSize, cps.verts.constData());
-                        cpg.strokeVertexBufferOffsetAdjust[cps.entryId] = vertOffset;
-                        vertOffset += vertCount;
-                    }
-                }
-            }
+            it->reclaim(keepFrom);
+            if (!updatePathGroupBuffers(it.key(), &*it, u))
+                return;
         }
 
         commitResourceUpdates();
@@ -2890,10 +3101,10 @@ void QCPainterRhiRenderer::bindPipeline(QCRHICall *call,
     if (call->pathGroup != -1) {
         const QCRhiCachedPathGroup &cpg(rhiCtx->cachedPathGroups[call->pathGroup]);
         if (call->type == CallStroke) {
-            vbufBinding.first = cpg.strokeVertexBuffer;
+            vbufBinding.first = cpg.strokeVertices.buf;
         } else {
-            vbufBinding.first = cpg.fillVertexBuffer;
-            indexBuffer = cpg.fillIndexBuffer;
+            vbufBinding.first = cpg.fillVertices.buf;
+            indexBuffer = cpg.fillIndices.buf;
         }
     }
 
@@ -2935,9 +3146,9 @@ void QCPainterRhiRenderer::renderDelete()
     qDeleteAll(rhiCtx->srbs);
 
     for (auto it = rhiCtx->cachedPathGroups.begin(), end = rhiCtx->cachedPathGroups.end(); it != end; ++it) {
-        delete it->fillVertexBuffer;
-        delete it->fillIndexBuffer;
-        delete it->strokeVertexBuffer;
+        delete it->fillVertices.buf;
+        delete it->fillIndices.buf;
+        delete it->strokeVertices.buf;
     }
 
     for (const QCRHIContext::PerPassData &ppd : std::as_const(rhiCtx->perPassData)) {
@@ -3197,11 +3408,22 @@ void QCPainterRhiRenderer::render()
 
             const QCRhiCachedPathGroup &cpg(*cpgIt);
             if (call->type == CallStroke) {
-                vbufOffsetAdjust = cpg.strokeVertexBufferOffsetAdjust.value(call->pathGroupEntryId);
+                const auto e = cpg.strokeEntries.constFind(call->pathGroupEntryId);
+                // The entries stay until no call of the frame draws them
+                Q_ASSERT(e != cpg.strokeEntries.cend());
+                // Not placed when making a buffer failed
+                if (e == cpg.strokeEntries.cend() || e->vertexOffset < 0)
+                    continue;
+                vbufOffsetAdjust = int(e->vertexOffset);
             } else if (call->type == CallFill || call->type == CallConvexFill) {
-                const auto &offsets(cpg.fillBufferOffsetAdjust[call->pathGroupEntryId]);
-                vbufOffsetAdjust = offsets.vertexOffset;
-                ibufOffsetAdjust = offsets.indexOffset;
+                const auto e = cpg.fillEntries.constFind(call->pathGroupEntryId);
+                // The entries stay until no call of the frame draws them
+                Q_ASSERT(e != cpg.fillEntries.cend());
+                // Not placed when making a buffer failed
+                if (e == cpg.fillEntries.cend() || e->vertexOffset < 0)
+                    continue;
+                vbufOffsetAdjust = int(e->vertexOffset);
+                ibufOffsetAdjust = int(e->indexOffset);
             }
         }
 
@@ -3356,11 +3578,6 @@ void QCPainterRhiRenderer::resetForNewFrame()
     resetForPass();
 
     resetDebugCounters();
-
-    for (auto it = rhiCtx->cachedPathGroups.begin(), end = rhiCtx->cachedPathGroups.end(); it != end; ++it) {
-        it->fillBuffersReusableInCurrentFrame = true;
-        it->strokeBufferReusableInCurrentFrame = true;
-    }
 }
 
 void QCPainterRhiRenderer::resetDebugCounters()
@@ -3371,6 +3588,8 @@ void QCPainterRhiRenderer::resetDebugCounters()
     logFillTriCount = 0;
     logStrokeTriCount = 0;
     logTextTriCount = 0;
+    logPathGroupUploadSize = 0;
+    logPathGroupRebuildCount = 0;
 }
 
 void QCPainterRhiRenderer::syncDebugCounters()
@@ -3397,6 +3616,8 @@ void QCPainterRhiRenderer::syncDebugCounters()
         dc.cachedSubpathCount += it->totalSubpathCount;
         dc.cachedPathVertexDataSize += it->cachedVertexDataBytes;
     }
+    dc.pathGroupUploadSize = logPathGroupUploadSize;
+    dc.pathGroupBufferRebuildCount = logPathGroupRebuildCount;
 }
 
 // When hasDrawCalls() is false, it effectively means that
@@ -3502,12 +3723,10 @@ void QCPainterRhiRenderer::removePathGroup(int pathGroup)
 {
     auto it = rhiCtx->cachedPathGroups.constFind(pathGroup);
     if (it != rhiCtx->cachedPathGroups.cend()) {
-        if (it->fillVertexBuffer)
-            it->fillVertexBuffer->deleteLater();
-        if (it->fillIndexBuffer)
-            it->fillIndexBuffer->deleteLater();
-        if (it->strokeVertexBuffer)
-            it->strokeVertexBuffer->deleteLater();
+        for (QRhiBuffer *buf : { it->fillVertices.buf, it->fillIndices.buf, it->strokeVertices.buf }) {
+            if (buf)
+                buf->deleteLater();
+        }
         rhiCtx->cachedPathGroups.erase(it);
     }
 }

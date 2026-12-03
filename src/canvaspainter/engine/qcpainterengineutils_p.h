@@ -60,6 +60,8 @@ struct QCDebugCounters {
     int pathGroupCount = 0;
     int cachedSubpathCount = 0;
     int cachedPathVertexDataSize = 0;
+    int pathGroupUploadSize = 0; // in the frame
+    int pathGroupBufferRebuildCount = 0; // in the frame
 };
 
 enum QCCommand : quint8 {
