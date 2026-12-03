@@ -115,6 +115,11 @@ QCPainterEngine::QCPainterEngine()
 
 void QCPainterEngine::beginPaint(float logicalWidth, float logicalHeight, float dpr)
 {
+    for (auto pathGroup : std::as_const(m_pendingPathGroupRemovals))
+        instantRemovePathGroup(pathGroup);
+
+    m_pendingPathGroupRemovals.clear();
+
     ctx.states.clear();
     reset();
 
@@ -1342,6 +1347,13 @@ void QCPainterEngine::setMiterLimit(float limit)
 }
 
 void QCPainterEngine::removePathGroup(int pathGroup)
+{
+    if (!m_pendingPathGroupRemovals.contains(pathGroup))
+        m_pendingPathGroupRemovals.append(pathGroup);
+}
+
+// Instantly removes the path from the cache
+void QCPainterEngine::instantRemovePathGroup(int pathGroup)
 {
     // Remove from engine side
     erase_if(ctx.cachedStrokePaths, [pathGroup](const QHash<uint, QCCachedPath>::iterator it) {

@@ -221,6 +221,7 @@ private:
     bool fillCachedPathUpdateRequired(QCanvasPath *path, int pathGroup,
                                       QCanvasPainter::FillRule fillRule);
     bool strokeCachedPathUpdateRequired(QCanvasPath *path, int pathGroup);
+    void instantRemovePathGroup(int pathGroup);
     QCanvasPainter::TextAlign effectiveTextAlign(QStringView text) const;
     void fillPlainRect(const QCPaint &paint, float x, float y, float width, float height);
 
@@ -233,6 +234,7 @@ private:
     QCContext ctx;
     QCState state;
     QCPainterRhiRenderer *m_renderer = nullptr;
+    QList<int> m_pendingPathGroupRemovals;
 
 #ifdef QCPAINTER_PERF_DEBUG
     QCPerfLogging perf;
