@@ -359,6 +359,12 @@ void QCanvasShaderProgram::reflect(const QShader &shader, const char *stageName)
                              cls, member.name.constData());
                     continue;
                 }
+                if (member.matrixIsRowMajor) {
+                    qWarning("%s: Uniform \"%s\" is not supported, only column-major "
+                             "matrices are.", cls, member.name.constData());
+                    m_valid = false;
+                    continue;
+                }
                 Uniform u;
                 u.name = member.name;
                 u.type = member.type;
@@ -399,10 +405,21 @@ void QCanvasShaderProgram::reflect(const QShader &shader, const char *stageName)
     for (const QShaderDescription::InOutVariable &sampler : desc.combinedImageSamplers()) {
         const int index = sampler.binding - FirstUserTextureBinding;
         if (index >= 0 && index < MaxUserTextures) {
-            if (m_textureMask & (1u << index))
-                continue;
-            m_textureMask |= (1u << index);
-            m_textures.append({ sampler.name, index });
+            // The stages share the textures, by index and by name
+            const auto other = std::find_if(m_textures.cbegin(), m_textures.cend(),
+                                            [&](const Texture &t) {
+                return t.index == index || t.name == sampler.name;
+            });
+            if (other == m_textures.cend()) {
+                m_textureMask |= (1u << index);
+                m_textures.append({ sampler.name, index });
+            } else if (other->index != index || other->name != sampler.name) {
+                qWarning("%s: Texture \"%s\" at index %d in the %s shader conflicts with "
+                         "texture \"%s\" at index %d.",
+                         cls, sampler.name.constData(), index, stageName,
+                         other->name.constData(), other->index);
+                m_valid = false;
+            }
         } else if (sampler.binding < 0 || sampler.binding > 31
                    || !(internalSamplers & (1u << sampler.binding))) {
             qWarning("%s: Texture \"%s\" in the %s shader uses unsupported binding %d. Use "

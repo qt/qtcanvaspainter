@@ -1420,6 +1420,21 @@ void tst_QCanvasBrush::testCustomBrushInvalid()
     QCanvasCustomBrush mixedLayouts(loadShader(QStringLiteral(":/layouta.frag.qsb")),
                                     loadShader(QStringLiteral(":/layoutb.vert.qsb")));
     QVERIFY(!mixedLayouts.isValid());
+
+    // The stages must use the same names at the same indices of textures
+    QVERIFY(QCanvasCustomBrush(QStringLiteral(":/textureb.qcb")).isValid());
+    QTest::ignoreMessage(QtWarningMsg,
+                         QRegularExpression("\"displacement\" at index 0.*\"pigment\" at index 0"));
+    QTest::ignoreMessage(QtWarningMsg,
+                         QRegularExpression("\"pigment\" at index 1.*\"pigment\" at index 0"));
+    QCanvasCustomBrush mixedTextures(loadShader(QStringLiteral(":/texturea.frag.qsb")),
+                                     loadShader(QStringLiteral(":/textureb.vert.qsb")));
+    QVERIFY(!mixedTextures.isValid());
+
+    // setUniformValue() writes the matrices column by column
+    QTest::ignoreMessage(QtWarningMsg, QRegularExpression("\"rowMajor\" is not supported"));
+    QCanvasCustomBrush rowMajor(QStringLiteral(":/rowmajorbrush.qcb"));
+    QVERIFY(!rowMajor.isValid());
 }
 
 void tst_QCanvasBrush::testCustomBrushClock()
