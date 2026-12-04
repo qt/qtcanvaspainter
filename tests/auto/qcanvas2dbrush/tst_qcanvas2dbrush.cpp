@@ -63,6 +63,7 @@ private slots:
     void strokeFrame();
     void textureFiltering();
     void properties();
+    void seekKeptBrush();
 
 private:
     std::unique_ptr<QQuickView> createView(const QString &mode,
@@ -457,6 +458,17 @@ void tst_QCanvas2DBrush::properties()
     const QVariantList brush = r.value(u"brush"_s).toList();
     QVERIFY(brush.at(0).toBool());
     QVERIFY(brush.at(1).toReal() >= 2.0);
+}
+
+// The brush in the property gets the new time
+void tst_QCanvas2DBrush::seekKeptBrush()
+{
+    auto view = createView(u"seek"_s);
+    QVERIFY(view);
+    QTRY_VERIFY(view->rootObject()->property("paintCount").toInt() > 0);
+    const QVariantMap r = results(view.get());
+    QCOMPARE(r.value(u"propertyTime"_s).toReal(), 5.0);
+    QCOMPARE(r.value(u"setterTime"_s).toReal(), 7.0);
 }
 
 QTEST_MAIN(tst_QCanvas2DBrush)

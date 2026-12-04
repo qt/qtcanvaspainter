@@ -198,7 +198,7 @@ public:
     QVariant readUniform(const QCanvasShaderProgram::Uniform &uniform) const;
     // Writes the raw value of a uniform, size bytes from src
     void writeRaw(const QCanvasShaderProgram::Uniform &uniform, const void *src, int size);
-    // The values without the time of a running animation
+    // The values without the time of a running animation, see setAnimationTime()
     bool operator==(const QCanvasShaderParameters &other) const noexcept;
 
     std::shared_ptr<const QCanvasShaderProgram> program;

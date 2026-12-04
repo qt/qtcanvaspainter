@@ -339,13 +339,15 @@ void tst_QCanvasBrush::testBrushEqual()
         QCanvasCustomBrush d(uniformBrushFrag());
         QVERIFY(c != d);
 
-        // Running animation time is not part of the value
+        // Running animation time is not part of the value, but the
+        // animation is: the brushes started separately differ
         QCanvasCustomBrush e(uniformBrushFrag());
         QCanvasCustomBrush f(uniformBrushFrag());
         e.setAnimationRunning(true);
         QVERIFY(e != f);
         f.setAnimationRunning(true);
-        QCOMPARE(e, f);
+        QVERIFY(e != f);
+        QCOMPARE(QCanvasCustomBrush(e), e);
     }
 
     // Brushes of different types are never equal, not even when the
@@ -1577,7 +1579,9 @@ void tst_QCanvasBrush::testAnimationTime()
 
     // Seeking a running brush affects only that brush
     QCanvasCustomBrush b = a;
+    QCOMPARE(b, a);
     b.setAnimationTime(10.0);
+    QVERIFY(b != a);
     QCOMPARE(b.animationTime(), 10.0);
     QCOMPARE(a.animationTime(), 2.7);
     const auto *db = QCanvasCustomBrushPrivate::get(b);

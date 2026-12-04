@@ -590,7 +590,9 @@ QCanvasCustomBrush::operator QVariant() const
 
     Brushes are equal when they use the same shaders, uniform values, and
     textures, and have the same animation running state. The current time of
-    a running animation is not compared.
+    a running animation is not compared. Brushes with a running animation are
+    equal only when they share it: one is a copy of the other, and neither has
+    been started again or seeked with setAnimationTime() since.
 
     \sa operator!=()
 */
