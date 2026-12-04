@@ -24,6 +24,43 @@ static bool isIdentChar(char c)
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
 }
 
+// Whether the line ending at the '\n' at pos continues on the next line
+static bool continuesLine(QByteArrayView s, qsizetype pos)
+{
+    qsizetype prev = pos - 1;
+    if (prev >= 0 && s.at(prev) == '\r')
+        --prev;
+    return prev >= 0 && s.at(prev) == '\\';
+}
+
+// The start of the logical line at pos, which includes the lines that end
+// with a backslash before it
+static qsizetype logicalLineStart(QByteArrayView s, qsizetype pos)
+{
+    qsizetype start = pos;
+    while (start > 0 && (s.at(start - 1) != '\n' || continuesLine(s, start - 1)))
+        --start;
+    return start;
+}
+
+// The end of the logical line at pos: its '\n', or the end of s
+static qsizetype logicalLineEnd(QByteArrayView s, qsizetype pos)
+{
+    qsizetype end = pos;
+    while (end < s.size() && (s.at(end) != '\n' || continuesLine(s, end)))
+        ++end;
+    return end;
+}
+
+// The '#' of the preprocessor directive on the logical line at pos, or -1
+static qsizetype directiveStart(QByteArrayView s, qsizetype pos)
+{
+    qsizetype i = logicalLineStart(s, pos);
+    while (i < s.size() && (s.at(i) == ' ' || s.at(i) == '\t'))
+        ++i;
+    return i < s.size() && s.at(i) == '#' ? i : -1;
+}
+
 static QString builtinNameError(QByteArrayView name)
 {
     return u"%1 is the name of a GLSL built-in function, which does not work with OpenGL. "
@@ -390,20 +427,34 @@ bool QCShaderPreprocessor::addStage(Stage stageType, const QString &fileName,
         }
         if (prev < 0 || scan.at(prev) == ';' || scan.at(prev) == '{' || scan.at(prev) == '}')
             return true;
-        // Preceded by a preprocessor directive, such as #version or #endif
-        qsizetype lineStart = scan.lastIndexOf('\n', prev) + 1;
-        while (lineStart < prev && (scan.at(lineStart) == ' ' || scan.at(lineStart) == '\t'))
-            ++lineStart;
-        // Otherwise qualified, such as layout(...) uniform
-        return scan.at(lineStart) == '#';
+        // Preceded by a preprocessor directive, such as #version or #endif.
+        // Otherwise qualified, such as layout(...) uniform.
+        return directiveStart(scan, prev) >= 0;
     };
 
     // Loose uniform declarations at the global scope
     int braceDepth = 0;
     int parenDepth = 0;
+    int conditionalDepth = 0; // of #if, #ifdef and #ifndef
     for (qsizetype i = 0; i < stripped.size(); ++i) {
         const char c = stripped.at(i);
-        if (c == '{') {
+        if (c == '#') {
+            if (directiveStart(stripped, i) != i)
+                continue;
+            qsizetype start = i + 1;
+            while (start < stripped.size() && (stripped.at(start) == ' ' || stripped.at(start) == '\t'))
+                ++start;
+            qsizetype end = start;
+            while (end < stripped.size() && isIdentChar(stripped.at(end)))
+                ++end;
+            const QByteArrayView directive = QByteArrayView(stripped).sliced(start, end - start);
+            if (directive == "if" || directive == "ifdef" || directive == "ifndef")
+                ++conditionalDepth;
+            else if (directive == "endif")
+                --conditionalDepth;
+            // Not scanned for declarations
+            i = logicalLineEnd(stripped, i);
+        } else if (c == '{') {
             ++braceDepth;
         } else if (c == '}') {
             --braceDepth;
@@ -424,6 +475,12 @@ bool QCShaderPreprocessor::addStage(Stage stageType, const QString &fileName,
             const qsizetype block = stripped.indexOf('{', i);
             if (block >= 0 && block < end)
                 continue; // An interface block, not handled here
+            // The collection doesn't evaluate the preprocessor conditions
+            if (conditionalDepth > 0) {
+                return error(stage, i,
+                             u"Uniform declarations inside #if blocks are not supported. "
+                             "Declare the uniform unconditionally."_s);
+            }
             if (!parseUniform(stage, stripped, i, end))
                 return false;
             if (stage.firstLooseDeclaration < 0)

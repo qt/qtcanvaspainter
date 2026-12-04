@@ -103,7 +103,10 @@ QT_BEGIN_NAMESPACE
     four per brush. When a brush has both a vertex and a fragment shader, the
     uniforms of both are available in both shaders. The names cannot start
     with \c qc_ or \c gl_, or be names of GLSL built-in functions, such as
-    \c distance or \c noise, which do not work with OpenGL.
+    \c distance or \c noise, which do not work with OpenGL. The declarations
+    cannot be inside \c{#if}, \c{#ifdef}, or \c{#ifndef} blocks, as the
+    uniforms of a brush do not depend on the \c DEFINES of
+    \l qt_add_canvas_brush.
 
     \code
         uniform color glowColor = "#ff9900"; // Color of the glow
