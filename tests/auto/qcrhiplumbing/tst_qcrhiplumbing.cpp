@@ -125,6 +125,10 @@ private slots:
     void strokeInputsInVertexShader();
     void movedFillStencil_data();
     void movedFillStencil();
+    void discardedFillStencil_data();
+    void discardedFillStencil();
+    void overlappingCustomFill_data();
+    void overlappingCustomFill();
     void movedShapeClip_data();
     void movedShapeClip();
     void clearRectWithCustomBrush_data();
@@ -2523,6 +2527,125 @@ void tst_CanvasRhiRendering::movedFillStencil()
     QVERIFY(testColor(image, 210, 450, Qt::green));
     QVERIFY(testColor(image, 170, 550, Qt::red));
     QVERIFY(testColor(image, 350, 500, Qt::red));
+}
+
+void tst_CanvasRhiRendering::discardedFillStencil_data()
+{
+    rhiTestData();
+}
+
+// A custom brush discarding pixels of a concave fill does not leave stencil
+// bits behind for the next even-odd fill
+void tst_CanvasRhiRendering::discardedFillStencil()
+{
+    QFETCH(QRhi::Implementation, impl);
+    QFETCH(QRhiInitParams *, initParams);
+
+    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
+    if (!rhi)
+        QSKIP("Failed to create QRhi, skip");
+
+    RenderTargetPtr rt = createRenderTarget(rhi.get());
+    QVERIFY(rt);
+
+    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
+    QCanvasPainter *painter = factory->create(rhi.get());
+    QVERIFY(painter);
+    QCanvasRhiPaintDriver *pd = factory->paintDriver();
+
+    QCanvasPath notched;
+    notched.moveTo(100, 100);
+    notched.lineTo(300, 100);
+    notched.lineTo(300, 300);
+    notched.lineTo(200, 150);
+    notched.lineTo(100, 300);
+    notched.closePath();
+
+    // A frame with a hole over the discarded part
+    QCanvasPath frame;
+    frame.rect(110, 150, 80, 80);
+    frame.rect(130, 160, 30, 30);
+
+    for (const QString &name : { u"DiscardBrush"_s, u"DiscardVertexBrush"_s }) {
+        QCanvasCustomBrush brush(u":/brushes/"_s + name + u".qcb"_s);
+        QVERIFY(brush.isValid());
+
+        QRhiCommandBuffer *cb;
+        rhi->beginOffscreenFrame(&cb);
+        pd->resetForNewFrame();
+        pd->beginPaint(cb, rt->rt);
+        painter->setFillStyle(brush);
+        painter->fill(notched);
+        painter->setFillStyle(Qt::red);
+        painter->fill(frame, QCanvasPainter::FillRule::EvenOdd);
+        pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
+        cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
+        pd->renderPaint();
+        cb->endPass();
+        rhi->endOffscreenFrame();
+
+        if (impl == QRhi::Null)
+            return;
+
+        const QImage image = imageFromReadback(rhi.get(), rt->tex);
+        QVERIFY2(testColor(image, 145, 175, Qt::black), qPrintable(name));
+        QVERIFY2(testColor(image, 115, 155, Qt::red), qPrintable(name));
+        QVERIFY2(testColor(image, 250, 120, Qt::green), qPrintable(name));
+    }
+}
+
+void tst_CanvasRhiRendering::overlappingCustomFill_data()
+{
+    rhiTestData();
+}
+
+// A translucent custom brush with a vertex shader, which draws the triangles of
+// the shapes, blends the overlap of two contours only once
+void tst_CanvasRhiRendering::overlappingCustomFill()
+{
+    QFETCH(QRhi::Implementation, impl);
+    QFETCH(QRhiInitParams *, initParams);
+
+    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
+    if (!rhi)
+        QSKIP("Failed to create QRhi, skip");
+
+    RenderTargetPtr rt = createRenderTarget(rhi.get());
+    QVERIFY(rt);
+
+    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
+    QCanvasPainter *painter = factory->create(rhi.get());
+    QVERIFY(painter);
+    QCanvasRhiPaintDriver *pd = factory->paintDriver();
+
+    QCanvasPath path;
+    path.rect(100, 100, 200, 200);
+    path.rect(200, 150, 200, 200);
+
+    QCanvasCustomBrush brush(u":/brushes/MoveBrush.qcb"_s);
+    QVERIFY(brush.isValid());
+    QVERIFY(brush.setUniformValue("color", QColor(255, 255, 255, 128)));
+
+    QRhiCommandBuffer *cb;
+    rhi->beginOffscreenFrame(&cb);
+    pd->resetForNewFrame();
+    pd->beginPaint(cb, rt->rt);
+    painter->setFillStyle(brush);
+    painter->fill(path);
+    pd->endPaint(QCanvasRhiPaintDriver::EndPaintFlag::DoNotRecordRenderPass);
+    cb->beginPass(rt->rt, Qt::black, { 1.0f, 0 });
+    pd->renderPaint();
+    cb->endPass();
+    rhi->endOffscreenFrame();
+
+    if (impl == QRhi::Null)
+        return;
+
+    const QImage image = imageFromReadback(rhi.get(), rt->tex);
+    const QColor single = image.pixelColor(150, 200);
+    QVERIFY2(single.red() > 64 && single.red() < 192, qPrintable(single.name()));
+    QVERIFY(testColor(image, 250, 200, single));
+    QVERIFY(testColor(image, 350, 300, single));
 }
 
 void tst_CanvasRhiRendering::movedShapeClip_data()

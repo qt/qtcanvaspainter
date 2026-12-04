@@ -91,9 +91,11 @@ qt_internal_add_custom_canvas_shaders(CanvasPainter "qcshaders"
     OUTPUTS
         qcpainter.vert.qsb
         qcpainter.frag.qsb
+        qcstencil.frag.qsb
     FILES
         engine/qcpainter.vert
         engine/qcpainter.frag
+        engine/qcstencil.frag
 )
 
 qt_internal_add_custom_canvas_shaders(CanvasPainter "qcshaders_v_custommatrix"

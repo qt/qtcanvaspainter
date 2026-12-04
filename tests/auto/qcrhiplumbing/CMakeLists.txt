@@ -60,6 +60,18 @@ qt_add_canvas_brush(tst_qcrhiplumbing StrokeInputsVertexBrush
     PREFIX "/brushes"
 )
 
+qt_add_canvas_brush(tst_qcrhiplumbing DiscardBrush
+    FRAGMENT "shaders/discardbrush.frag"
+    PREFIX "/brushes"
+)
+
+# The same with a custom vertex shader
+qt_add_canvas_brush(tst_qcrhiplumbing DiscardVertexBrush
+    FRAGMENT "shaders/discardbrush.frag"
+    VERTEX "shaders/movebrush.vert"
+    PREFIX "/brushes"
+)
+
 # Uses the stroke distance only through a define
 qt_add_canvas_brush(tst_qcrhiplumbing DefineBrush
     FRAGMENT "shaders/definebrush.frag"
