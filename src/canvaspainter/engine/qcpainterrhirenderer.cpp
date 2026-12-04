@@ -480,18 +480,26 @@ struct QCRhiCachedPathGroup
     quint64 idGen = 0;
 };
 
-// Whether the properties differ at most in the scale, so that the data of one
-// replaces the data of the other
+// The antialiasing that the user set, as the width depends on the device
+// pixel ratio
+template <typename Properties>
+static float userAntialias(const Properties &p)
+{
+    return p.antialias * p.devicePixelRatio;
+}
+
+// Whether the properties differ at most in the scale and the device pixel
+// ratio, so that the data of one replaces the data of the other
 static bool isSameStyle(const QCCachedPathFillProperties &a, const QCCachedPathFillProperties &b)
 {
-    return qFuzzyCompare(a.antialias, b.antialias)
+    return qFuzzyCompare(userAntialias(a), userAntialias(b))
            && a.renderHints == b.renderHints
            && a.evenOdd == b.evenOdd;
 }
 
 static bool isSameStyle(const QCCachedPathStrokeProperties &a, const QCCachedPathStrokeProperties &b)
 {
-    return qFuzzyCompare(a.antialias, b.antialias)
+    return qFuzzyCompare(userAntialias(a), userAntialias(b))
            && qFuzzyCompare(a.strokeWidth, b.strokeWidth)
            && a.lineCap == b.lineCap
            && a.lineJoin == b.lineJoin
@@ -3469,7 +3477,7 @@ QCCachedPathFillProperties QCPainterRhiRenderer::fillCacheProps(const QCState &s
     const bool fringe = testFlag(QCPainterRhiRenderer::Antialiasing) && state.antialias > 0.0f;
     return { state.antialias, flagsCacheProps(),
              fringe ? quantizedScale(getAverageScale(state.transform)) : 0.0f,
-             fringe && fillRule == QCanvasPainter::FillRule::EvenOdd };
+             fringe && fillRule == QCanvasPainter::FillRule::EvenOdd, m_e->ctx.devicePxRatio };
 }
 
 QCCachedPathStrokeProperties QCPainterRhiRenderer::strokeCacheProps(const QCState &state) const
@@ -3487,7 +3495,7 @@ QCCachedPathStrokeProperties QCPainterRhiRenderer::strokeCacheProps(const QCStat
     const bool sizedInPixels = fringe || round || widthInPixels < state.antialias
                                || widthInPixels > QCPAINTER_MAX_STROKE_WIDTH;
     return { state.antialias, state.strokeWidth, state.lineCap, state.lineJoin, flagsCacheProps(),
-             sizedInPixels ? scale : 0.0f };
+             sizedInPixels ? scale : 0.0f, m_e->ctx.devicePxRatio };
 }
 
 void QCPainterRhiRenderer::removePathGroup(int pathGroup)

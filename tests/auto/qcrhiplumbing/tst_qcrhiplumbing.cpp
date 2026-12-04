@@ -103,6 +103,8 @@ private slots:
     void cachedFillScale();
     void cachedCurveScale_data();
     void cachedCurveScale();
+    void cachedPathDevicePixelRatio_data();
+    void cachedPathDevicePixelRatio();
     void tessellationLevelLimit_data();
     void tessellationLevelLimit();
     void zeroSizeCurves_data();
@@ -2891,6 +2893,81 @@ void tst_CanvasRhiRendering::cachedCurveScale()
             QVERIFY2(inside > 100, qPrintable(message));
             QVERIFY2(different < 3, qPrintable(message));
         }
+    }
+}
+
+void tst_CanvasRhiRendering::cachedPathDevicePixelRatio_data()
+{
+    rhiTestData();
+}
+
+// The curves are flattened with a tolerance in device pixels also when the data
+// is used at all scales, without antialiasing. So the data made at one device
+// pixel ratio is not used at another, where the curves would be too coarse.
+void tst_CanvasRhiRendering::cachedPathDevicePixelRatio()
+{
+    QFETCH(QRhi::Implementation, impl);
+    QFETCH(QRhiInitParams *, initParams);
+
+    std::unique_ptr<QRhi> rhi(QRhi::create(impl, initParams, rhiCreateFlags));
+    if (!rhi)
+        QSKIP("Failed to create QRhi, skip");
+
+    RenderTargetPtr rt = createRenderTarget(rhi.get());
+    QVERIFY(rt);
+
+    std::unique_ptr<QCanvasPainterFactory> factory(new QCanvasPainterFactory);
+    QCanvasPainter *painter = factory->create(rhi.get());
+    QVERIFY(painter);
+    QCanvasRhiPaintDriver *pd = factory->paintDriver();
+    QCPainterEngine *engine = QCanvasPainterPrivate::get(painter)->m_renderer->engine();
+
+    QCanvasPath path;
+    path.circle(30, 30, 25);
+
+    auto render = [&](float dpr, bool stroke, float antialias = 0.0f) {
+        QRhiCommandBuffer *cb;
+        rhi->beginOffscreenFrame(&cb);
+        pd->resetForNewFrame();
+        pd->beginPaint(cb, rt->rt, Qt::black, rt->rt->pixelSize() / dpr, dpr);
+        painter->setAntialias(antialias);
+        if (stroke) {
+            painter->setStrokeStyle(Qt::white);
+            painter->setLineWidth(3);
+            painter->stroke(path, 0);
+        } else {
+            painter->setFillStyle(Qt::white);
+            painter->fill(path, 0);
+        }
+        pd->endPaint();
+        rhi->endOffscreenFrame();
+        engine->syncDebugCounters();
+        return engine->debugCounters().cachedPathVertexDataSize;
+    };
+
+    for (bool stroke : { false, true }) {
+        painter->removePathGroup(0);
+        const int sizeAt1 = render(1.0f, stroke);
+        painter->removePathGroup(0);
+        const int sizeAt4 = render(4.0f, stroke);
+        QVERIFY(sizeAt1 > 0);
+        QCOMPARE_GT(sizeAt4, sizeAt1);
+        // Both are kept, so switching between them makes nothing again
+        painter->removePathGroup(0);
+        render(1.0f, stroke);
+        QCOMPARE(render(4.0f, stroke), sizeAt1 + sizeAt4);
+        QCOMPARE(render(1.0f, stroke), sizeAt1 + sizeAt4);
+    }
+
+    // With antialiasing the data is for one scale, and the data made at
+    // another device pixel ratio is replaced
+    for (bool stroke : { false, true }) {
+        painter->removePathGroup(0);
+        const int sizeAt4 = render(4.0f, stroke, 1.0f);
+        QVERIFY(sizeAt4 > 0);
+        painter->removePathGroup(0);
+        render(1.0f, stroke, 1.0f);
+        QCOMPARE(render(4.0f, stroke, 1.0f), sizeAt4);
     }
 }
 

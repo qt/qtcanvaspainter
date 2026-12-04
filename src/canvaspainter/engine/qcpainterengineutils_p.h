@@ -182,6 +182,9 @@ struct QCCachedPathFillProperties
     float scale = 0.0f;
     // See QCPainterEngine::orientEvenOddHoles()
     bool evenOdd = false;
+    // The curves are flattened with a tolerance in device pixels, also when
+    // the data is used at all scales
+    float devicePixelRatio = 1.0f;
 };
 
 inline bool operator==(const QCCachedPathFillProperties &a, const QCCachedPathFillProperties &b) noexcept
@@ -189,7 +192,8 @@ inline bool operator==(const QCCachedPathFillProperties &a, const QCCachedPathFi
     return qFuzzyCompare(a.antialias, b.antialias)
            && a.renderHints == b.renderHints
            && a.scale == b.scale
-           && a.evenOdd == b.evenOdd;
+           && a.evenOdd == b.evenOdd
+           && a.devicePixelRatio == b.devicePixelRatio;
 }
 
 inline bool operator!=(const QCCachedPathFillProperties &a, const QCCachedPathFillProperties &b) noexcept
@@ -199,7 +203,8 @@ inline bool operator!=(const QCCachedPathFillProperties &a, const QCCachedPathFi
 
 inline size_t qHash(const QCCachedPathFillProperties &s, size_t seed) noexcept
 {
-    return qHash(s.antialias, seed) ^ s.renderHints ^ qHash(s.scale) ^ int(s.evenOdd);
+    return qHash(s.antialias, seed) ^ s.renderHints ^ qHash(s.scale) ^ int(s.evenOdd)
+           ^ qHash(s.devicePixelRatio);
 }
 
 // Variables to determine if related state has changed so that paths, points &
@@ -219,6 +224,8 @@ struct QCCachedPathStrokeProperties
     // when the scale changes to another power of two, so zooming a path does
     // not update it at every step.
     float scale = 0.0f;
+    // See QCCachedPathFillProperties::devicePixelRatio
+    float devicePixelRatio = 1.0f;
 };
 
 inline bool operator==(const QCCachedPathStrokeProperties &a, const QCCachedPathStrokeProperties &b) noexcept
@@ -228,7 +235,8 @@ inline bool operator==(const QCCachedPathStrokeProperties &a, const QCCachedPath
            && a.lineCap == b.lineCap
            && a.lineJoin == b.lineJoin
            && a.renderHints == b.renderHints
-           && a.scale == b.scale;
+           && a.scale == b.scale
+           && a.devicePixelRatio == b.devicePixelRatio;
 }
 
 inline bool operator!=(const QCCachedPathStrokeProperties &a, const QCCachedPathStrokeProperties &b) noexcept
@@ -239,7 +247,7 @@ inline bool operator!=(const QCCachedPathStrokeProperties &a, const QCCachedPath
 inline size_t qHash(const QCCachedPathStrokeProperties &s, size_t seed) noexcept
 {
     return qHash(s.antialias, seed) ^ qHash(s.strokeWidth) ^ int(s.lineCap) ^ int(s.lineJoin) ^ s.renderHints
-            ^ qHash(s.scale);
+            ^ qHash(s.scale) ^ qHash(s.devicePixelRatio);
 }
 
 struct QCContext {
