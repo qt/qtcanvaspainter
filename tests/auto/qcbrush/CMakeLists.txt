@@ -39,6 +39,22 @@ qt_add_canvas_brush(tst_qcbrush layouta
     PREFIX "/"
 )
 
+qt_add_canvas_brush(tst_qcbrush texturea
+    FRAGMENT "shaders/texturea.frag"
+    PREFIX "/"
+)
+
+qt_add_canvas_brush(tst_qcbrush textureb
+    FRAGMENT "shaders/textureb.frag"
+    VERTEX "shaders/textureb.vert"
+    PREFIX "/"
+)
+
+qt_add_canvas_brush(tst_qcbrush rowmajorbrush
+    FRAGMENT "shaders/rowmajorbrush.frag"
+    PREFIX "/"
+)
+
 qt_add_canvas_brush(tst_qcbrush layoutb
     FRAGMENT "shaders/layoutb.frag"
     VERTEX "shaders/layoutb.vert"
