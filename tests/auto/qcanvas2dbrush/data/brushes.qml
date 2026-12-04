@@ -138,6 +138,17 @@ Item {
                 root.results = r;
                 return;
             }
+            if (root.mode === "seek") {
+                // Seeking a running animation of a brush kept in a property
+                timeBrush = ctx.createCustomBrush(":/brushes/TimeBrush.qcb");
+                timeBrush.animationRunning = true;
+                timeBrush.animationTime = 5;
+                r.propertyTime = timeBrush.animationTime;
+                timeBrush.setAnimationTime(7);
+                r.setterTime = timeBrush.animationTime;
+                root.results = r;
+                return;
+            }
             if (root.mode === "styles") {
                 // The getters return the style in use, also after restore()
                 const brush = ctx.createCustomBrush(":/brushes/SolidBrush.qcb");

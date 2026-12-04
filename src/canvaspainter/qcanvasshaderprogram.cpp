@@ -610,9 +610,10 @@ void QCanvasShaderParameters::writeRaw(const QCanvasShaderProgram::Uniform &u, c
 
 bool QCanvasShaderParameters::operator==(const QCanvasShaderParameters &other) const noexcept
 {
-    // The time of a running animation is not part of the value.
+    // The time of a running animation is not part of the value, but its clock
+    // is, as starting and seeking make a new one
     if (program != other.program || animationRunning != other.animationRunning
-        || (!animationRunning && pausedTime != other.pausedTime)
+        || (animationRunning ? clock != other.clock : pausedTime != other.pausedTime)
         || uniformData.size() != other.uniformData.size()
         || memcmp(uniformData.constData(), other.uniformData.constData(), uniformData.size()) != 0)
         return false;
