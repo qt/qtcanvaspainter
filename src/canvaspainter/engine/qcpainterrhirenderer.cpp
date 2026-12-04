@@ -775,21 +775,29 @@ static bool isTransient(const QCCachedPathStrokeProperties &props)
     return props.scale != 0.0f || !props.lineDash.isEmpty();
 }
 
-// Whether the properties differ at most in the scale, so that the data of one
-// replaces the data of the other
+// The antialiasing that the user set, as the width depends on the device
+// pixel ratio
+template <typename Properties>
+static float userAntialias(const Properties &p)
+{
+    return p.antialias * p.devicePixelRatio;
+}
+
+// Whether the properties differ at most in the scale and the device pixel
+// ratio, so that the data of one replaces the data of the other
 static bool isSameStyle(const QCCachedPathFillProperties &a, const QCCachedPathFillProperties &b)
 {
-    return qFuzzyCompare(a.antialias, b.antialias)
+    return qFuzzyCompare(userAntialias(a), userAntialias(b))
            && a.renderHints == b.renderHints
            && a.evenOdd == b.evenOdd;
 }
 
-// Whether the properties differ at most in the scale and the dash pattern and
-// offset, so that the data of one replaces the data of the other. A dashed and
-// a solid stroke are different styles.
+// Whether the properties differ at most in the scale, the device pixel ratio,
+// and the dash pattern and offset, so that the data of one replaces the data
+// of the other. A dashed and a solid stroke are different styles.
 static bool isSameStyle(const QCCachedPathStrokeProperties &a, const QCCachedPathStrokeProperties &b)
 {
-    return qFuzzyCompare(a.antialias, b.antialias)
+    return qFuzzyCompare(userAntialias(a), userAntialias(b))
            && qFuzzyCompare(a.strokeWidth, b.strokeWidth)
            && a.lineCap == b.lineCap
            && a.lineJoin == b.lineJoin
@@ -4311,7 +4319,7 @@ QCCachedPathFillProperties QCPainterRhiRenderer::fillCacheProps(const QCState &s
     const bool fringe = testFlag(QCPainterRhiRenderer::Antialiasing) && state.antialias > 0.0f;
     return { state.antialias, flagsCacheProps(),
              fringe ? quantizedScale(getAverageScale(state.transform)) : 0.0f,
-             fringe && fillRule == QCanvasPainter::FillRule::EvenOdd };
+             fringe && fillRule == QCanvasPainter::FillRule::EvenOdd, m_e->ctx.devicePxRatio };
 }
 
 // What expandStroke() should calculate: what the brush uses, or more if the
@@ -4385,7 +4393,7 @@ QCCachedPathStrokeProperties QCPainterRhiRenderer::strokeCacheProps(const QCStat
     const bool sizedInPixels = fringe || round || widthInPixels < state.antialias
                                || widthInPixels > QCPAINTER_MAX_STROKE_WIDTH;
     return { state.antialias, state.strokeWidth, state.lineCap, state.lineJoin, flagsCacheProps(),
-             state.lineDash, lineDashOffset, sizedInPixels ? scale : 0.0f };
+             state.lineDash, lineDashOffset, sizedInPixels ? scale : 0.0f, m_e->ctx.devicePxRatio };
 }
 
 void QCPainterRhiRenderer::removePathGroup(int pathGroup)
