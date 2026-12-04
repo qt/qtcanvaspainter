@@ -419,6 +419,7 @@ struct QCRHIShaders
         vs = getShader(QLatin1String(":/qcshaders/qcpainter.vert.qsb"));
         vsCustomMat = getShader(QLatin1String(":/qcshaders/qcpainter_custommat.vert.qsb"));
         fs = getShader(QLatin1String(":/qcshaders/qcpainter.frag.qsb"));
+        stencilFs = getShader(QLatin1String(":/qcshaders/qcstencil.frag.qsb"));
         fsTA = getShader(QLatin1String(":/qcshaders/qcpainter_t.frag.qsb"));
         fsSC = getShader(QLatin1String(":/qcshaders/qcpainter_sc.frag.qsb"));
         fsSCT= getShader(QLatin1String(":/qcshaders/qcpainter_sct.frag.qsb"));
@@ -434,7 +435,7 @@ struct QCRHIShaders
         if (!vs.isValid() || !vsCustomMat.isValid() ||
             !fsTA.isValid()  || !fs.isValid() || !fsAA.isValid() || !fsAAT.isValid() || !fsSC.isValid() ||
             !fsSCT.isValid() || !fsAASS.isValid() || !fsAASST.isValid() || !fsAASC.isValid() || !fsAASCT.isValid() ||
-            !fsAASSSC.isValid() || !fsAASSSCT.isValid()) {
+            !fsAASSSC.isValid() || !fsAASSSCT.isValid() || !stencilFs.isValid()) {
             qFatal("Failed to load shaders!");
         }
 
@@ -489,6 +490,7 @@ struct QCRHIShaders
     std::once_flag customBrushOnce;
     QShader vsCustomBrush[2][2]; // [stroke distance][custom matrix]
     QShader fs;
+    QShader stencilFs; // The stencil-only passes of custom brushes
     QShader fsTA; // For APIs where the text glyph texture is generated using single Alpha insteand of single red
     QShader fsAA; // EDGE_AA enabled
     QShader fsAAT; // EDGE_AA with R8 text enabled
@@ -953,12 +955,12 @@ QRhiGraphicsPipeline *QCPainterRhiRenderer::pipeline(const QCRHIPipelineStateKey
             vs = &shaders->vs;
     }
 
-    // Stencil-only passes use the built-in fragment shader, unless there is a
-    // custom vertex shader, whose uniform block at binding 1 differs
+    // The stencil-only passes of custom brushes use a shader that discards
+    // nothing, so that they mark and clear all the pixels of the shape
     const bool writesColor = key.state.targetBlend.colorWrite != QRhiGraphicsPipeline::ColorMask();
-    const bool customFragment = program && program->fragmentShader().isValid()
-            && (writesColor || program->vertexShader().isValid());
-    if (customFragment) {
+    if (program && !writesColor) {
+        fs = &shaders->stencilFs;
+    } else if (program && program->fragmentShader().isValid()) {
         // Use custom brush shader
         fs = &program->fragmentShader();
     } else {
@@ -3344,6 +3346,13 @@ void QCPainterRhiRenderer::endPrepare()
                 ps.stencilBack = ps.stencilFront;
 
                 call->ps[2] = pipeline(baseKey.withState(ps), rpDesc, srbForCallLayout, program);
+
+                // 4. Clear the stencil where a custom brush discarded all the
+                // fragments, which keep their stencil value
+                if (program) {
+                    ps.targetBlend.colorWrite = {};
+                    call->ps[3] = pipeline(baseKey.withState(ps), rpDesc, srbForCallLayout, program);
+                }
             } else if (call->type == CallConvexFill) {
                 call->srb[0] = srbWithCallTexture;
 
@@ -4041,6 +4050,11 @@ void QCPainterRhiRenderer::render()
         QRhiCommandBuffer::DynamicOffset dynamicOffsetForCallPlusOne(1, startOffset + call->commonUniformBufferOffset + commonUniformSlotSize(call));
 
         if (call->type == CallFill) {
+            // Not at all when a pipeline failed, as the stencil would not be cleared
+            const int passCount = call->program ? 4 : 3;
+            if (std::find(call->ps, call->ps + passCount, nullptr) != call->ps + passCount)
+                continue;
+
             // 1. Draw shapes
             if (call->indexCount) {
                 bindPipeline(call, 0, 0, vertDynamicOffsetForCall, dynamicOffsetForCall, true, &needsViewport);
@@ -4056,17 +4070,19 @@ void QCPainterRhiRenderer::render()
                 drawStrips(call, vbufOffsetAdjust, logFillDrawCallCount, logFillTriCount);
             }
 
-            // 3. Draw fill
-            if (!fillCoversShapes(call)) {
-                bindPipeline(call, 2, 1, vertDynamicOffsetForCall, dynamicOffsetForCallPlusOne, false, &needsViewport);
-                rhiCtx->cb->draw(call->triangleCount, 1, call->triangleOffset + vbufOffsetAdjust);
-                logFillDrawCallCount++;
-                logFillTriCount += call->triangleCount - 2;
-            } else if (call->indexCount) {
-                bindPipeline(call, 2, 1, vertDynamicOffsetForCall, dynamicOffsetForCallPlusOne, true, &needsViewport);
-                rhiCtx->cb->drawIndexed(call->indexCount, 1, call->indexOffset + ibufOffsetAdjust);
-                logFillDrawCallCount++;
-                logFillTriCount += call->indexCount / 3;
+            // 3. Draw fill, and 4. clear the stencil of custom brushes
+            for (int pass = 2; pass < passCount; ++pass) {
+                if (!fillCoversShapes(call)) {
+                    bindPipeline(call, pass, 1, vertDynamicOffsetForCall, dynamicOffsetForCallPlusOne, false, &needsViewport);
+                    rhiCtx->cb->draw(call->triangleCount, 1, call->triangleOffset + vbufOffsetAdjust);
+                    logFillDrawCallCount++;
+                    logFillTriCount += call->triangleCount - 2;
+                } else if (call->indexCount) {
+                    bindPipeline(call, pass, 1, vertDynamicOffsetForCall, dynamicOffsetForCallPlusOne, true, &needsViewport);
+                    rhiCtx->cb->drawIndexed(call->indexCount, 1, call->indexOffset + ibufOffsetAdjust);
+                    logFillDrawCallCount++;
+                    logFillTriCount += call->indexCount / 3;
+                }
             }
         } else if (call->type == CallConvexFill) {
             // 1. Draw fill

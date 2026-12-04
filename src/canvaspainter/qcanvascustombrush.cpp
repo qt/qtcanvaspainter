@@ -413,10 +413,6 @@ QT_BEGIN_NAMESPACE
     \note Custom vertex shaders are less common. Most custom brushes use the
     built-in vertex shader in combination with a custom fragment shader.
 
-    \note With a custom vertex shader, the fragment shader runs also when
-    non-convex fills and strokes are drawn into the stencil buffer. The
-    fragment shader should therefore not \c discard fragments.
-
     \section2 Fragment Shader Interface
 
     The \c main() of a fragment shader writes the color of the fragment to
