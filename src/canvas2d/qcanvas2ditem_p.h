@@ -78,6 +78,7 @@ class Q_CANVAS2D_EXPORT QCanvas2DItem : public QQuickItem
     Q_PROPERTY(bool available READ isAvailable NOTIFY availableChanged FINAL)
     Q_PROPERTY(QString contextType READ contextType WRITE setContextType NOTIFY contextTypeChanged FINAL)
     Q_PROPERTY(QJSValue context READ context NOTIFY contextChanged FINAL)
+    Q_PROPERTY(QSize textureSize READ textureSize WRITE setTextureSize NOTIFY textureSizeChanged FINAL REVISION(6, 13))
     QML_NAMED_ELEMENT(Canvas2D)
 
 public:
@@ -105,6 +106,9 @@ public:
 
     QJSValue context() const;
 
+    QSize textureSize() const;
+    void setTextureSize(QSize size);
+
     Q_INVOKABLE void getContext(QQmlV4FunctionPtr args);
 
     Q_INVOKABLE void requestAnimationFrame(QQmlV4FunctionPtr args);
@@ -131,6 +135,7 @@ Q_SIGNALS:
     void contextTypeChanged();
     void contextChanged();
     void imageLoaded();
+    Q_REVISION(6, 13) void textureSizeChanged();
 
 public Q_SLOTS:
     void loadImage(const QUrl& url, QSizeF sourceSize = QSizeF());

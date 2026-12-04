@@ -35,6 +35,9 @@ public:
 
     QCanvasPainterItemRenderer *m_renderer = nullptr;
     QColor m_fillColor = Qt::black;
+    // Empty unless set. Fixes the color buffer size, with the content scaled to it.
+    QSize m_textureSize = QSize(0, 0);
+    bool m_settingTextureSize = false;
     QVariantMap m_debugData;
     QTimer m_debugUpdateTimer;
     bool m_debugDataChanged = false;

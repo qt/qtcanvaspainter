@@ -107,6 +107,25 @@ void QCanvasPainterItemPrivate::init()
     q->setFlag(QQuickItem::ItemHasContents, true);
     q->connect(q, &QQuickItem::scaleChanged,
                q, &QQuickItem::update);
+    // The fixed color buffer size set directly replaces the texture size, and
+    // the other dimension of it follows the item again
+    const auto fixedSizeChanged = [this, q](bool width) {
+        if (m_settingTextureSize || m_textureSize.isEmpty())
+            return;
+        m_textureSize = QSize(0, 0);
+        {
+            const QScopedValueRollback guard(m_settingTextureSize, true);
+            if (width)
+                q->setFixedColorBufferHeight(0);
+            else
+                q->setFixedColorBufferWidth(0);
+        }
+        Q_EMIT q->textureSizeChanged();
+    };
+    q->connect(q, &QQuickRhiItem::fixedColorBufferWidthChanged, q,
+               [fixedSizeChanged] { fixedSizeChanged(true); });
+    q->connect(q, &QQuickRhiItem::fixedColorBufferHeightChanged, q,
+               [fixedSizeChanged] { fixedSizeChanged(false); });
     // Default to antialiased
     q->setAntialiasing(true);
 
@@ -185,6 +204,56 @@ void QCanvasPainterItem::setFillColor(QColor color)
     d->m_fillColor = color;
 
     Q_EMIT fillColorChanged();
+    update();
+}
+
+/*!
+    \property QCanvasPainterItem::textureSize
+    \since 6.13
+
+    The pixel size of the texture that the item renders into. The painting
+    keeps the coordinates of the item, so QCanvasPainterItemRenderer::width()
+    and QCanvasPainterItemRenderer::height() stay the size of the item, and
+    the same painting renders sharper or coarser, scaled to the item. If the
+    size doesn't have the aspect ratio of the item, the painting is stretched
+    to it.
+
+    By default, the size is (0, 0) and the texture follows the size of the item
+    and the \l{QQuickWindow::effectiveDevicePixelRatio()}{device pixel ratio}
+    of the window. Set it when an ancestor scales the item up, for example in
+    a zoomed in view, so that the painting stays sharp. Changing the size
+    reallocates the texture, so avoid changing it on every frame of an
+    animation. Instead, switch between two sizes at the start or the end of
+    the animation.
+
+    This sets \l{QQuickRhiItem::}{fixedColorBufferWidth} and
+    \l{QQuickRhiItem::}{fixedColorBufferHeight}. Setting either of those
+    directly instead resets this property and the other one, and the painting
+    then gets the larger or the smaller logical size of the texture, without
+    scaling.
+
+    \sa QQuickPaintedItem::textureSize
+*/
+QSize QCanvasPainterItem::textureSize() const
+{
+    Q_D(const QCanvasPainterItem);
+    return d->m_textureSize;
+}
+
+void QCanvasPainterItem::setTextureSize(QSize size)
+{
+    Q_D(QCanvasPainterItem);
+    if (size.isEmpty())
+        size = QSize(0, 0);
+    if (d->m_textureSize == size)
+        return;
+    d->m_textureSize = size;
+    {
+        const QScopedValueRollback guard(d->m_settingTextureSize, true);
+        setFixedColorBufferWidth(size.isEmpty() ? 0 : size.width());
+        setFixedColorBufferHeight(size.isEmpty() ? 0 : size.height());
+    }
+    Q_EMIT textureSizeChanged();
     update();
 }
 

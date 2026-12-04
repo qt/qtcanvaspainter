@@ -76,6 +76,7 @@ public:
     void transform(const QTransform &transform);
     void setTransform(const QTransform &transform);
     void resetTransform();
+    void setBaseTransform(const QTransform &transform);
     void translate(float x, float y);
     void scale(float x, float y);
     void rotate(float angle);

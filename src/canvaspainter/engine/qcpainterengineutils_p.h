@@ -363,6 +363,8 @@ struct QCContext {
     // Reused by orientEvenOddHoles()
     QList<QCPathBounds> pathBounds;
     QMatrix4x4 customMatrix;
+    // Under the user transform, see QCPainterEngine::setBaseTransform()
+    QTransform baseTransform;
     QCDebugCounters debugCounters;
     float dpr;
     float divsTol;

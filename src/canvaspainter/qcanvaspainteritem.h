@@ -24,6 +24,7 @@ class Q_CANVASPAINTER_EXPORT QCanvasPainterItem : public QQuickRhiItem
     Q_OBJECT
     Q_PROPERTY(QColor fillColor READ fillColor WRITE setFillColor NOTIFY fillColorChanged FINAL)
     Q_PROPERTY(QVariantMap debug READ debug NOTIFY debugChanged FINAL)
+    Q_PROPERTY(QSize textureSize READ textureSize WRITE setTextureSize NOTIFY textureSizeChanged FINAL REVISION(6, 13))
 
 public:
 
@@ -32,6 +33,9 @@ public:
 
     QColor fillColor() const;
     void setFillColor(QColor color);
+
+    QSize textureSize() const;
+    void setTextureSize(QSize size);
 
     QVariantMap debug();
 
@@ -45,6 +49,7 @@ protected:
 Q_SIGNALS:
     void fillColorChanged();
     void debugChanged();
+    Q_REVISION(6, 13) void textureSizeChanged();
 
 private:
     friend class QCanvasPainterItemRenderer;

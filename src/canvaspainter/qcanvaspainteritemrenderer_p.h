@@ -34,6 +34,7 @@ class QCanvasPainterItemRendererPrivate
 public:
     QCanvasPainterItemRendererPrivate(QCanvasPainterItemRenderer *q);
     ~QCanvasPainterItemRendererPrivate();
+    void updateItemData(QRhiTexture *colorTexture, QRhiRenderBuffer *msaaColorBuffer);
 
     struct ItemData {
         int width = 0;
@@ -52,6 +53,8 @@ public:
     QRhiCommandBuffer *m_currentCb = nullptr;
     QColor m_fillColor = Qt::black; // the default in item is what matters
     ItemData m_itemData;
+    QSizeF m_scaleToItemSize; // the item size while the textureSize is set
+    QTransform m_baseTransform; // the stretch to another aspect ratio
     bool m_antialiasing = true;
     bool m_highQualityRendering = false;
     bool m_renderedOnce = false;

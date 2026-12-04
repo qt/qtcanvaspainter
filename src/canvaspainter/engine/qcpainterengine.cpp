@@ -129,6 +129,7 @@ QCPainterEngine::QCPainterEngine()
 void QCPainterEngine::beginPaint(float logicalWidth, float logicalHeight, float dpr)
 {
     ctx.states.clear();
+    ctx.baseTransform.reset();
     reset();
 
     setDevicePixelRatio(dpr);
@@ -184,7 +185,7 @@ void QCPainterEngine::reset()
     state.brightness = 1.0f;
     state.contrast = 1.0f;
     state.saturation = 1.0f;
-    state.transform.reset();
+    state.transform = ctx.baseTransform;
     state.brushTransform.reset();
     state.clip.extent[0] = -1.0f;
     state.clip.extent[1] = -1.0f;
@@ -324,7 +325,9 @@ void QCPainterEngine::setCustomFillBrush(const QCanvasBrush &brush)
 
 QTransform QCPainterEngine::currentTransform() const
 {
-    return state.transform;
+    if (ctx.baseTransform.isIdentity())
+        return state.transform;
+    return state.transform * ctx.baseTransform.inverted();
 }
 
 // Returns \a transform without the perspective part (m13, m23 and m33), as
@@ -344,12 +347,21 @@ void QCPainterEngine::transform(const QTransform &transform)
 
 void QCPainterEngine::setTransform(const QTransform &transform)
 {
-    state.transform = affineTransform(transform);
+    state.transform = affineTransform(transform) * ctx.baseTransform;
 }
 
 void QCPainterEngine::resetTransform()
 {
-    state.transform.reset();
+    state.transform = ctx.baseTransform;
+}
+
+// Maps the coordinates of the user to the logical coordinates of the output,
+// under the transforms of the user, until the next beginPaint(). Used when the
+// output is scaled to an item non-uniformly.
+void QCPainterEngine::setBaseTransform(const QTransform &transform)
+{
+    ctx.baseTransform = affineTransform(transform);
+    state.transform = ctx.baseTransform;
 }
 
 void QCPainterEngine::translate(float x, float y)

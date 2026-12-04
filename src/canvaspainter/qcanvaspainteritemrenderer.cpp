@@ -253,6 +253,7 @@ void QCanvasPainterItemRenderer::synchronize(QQuickRhiItem * item)
         initialize(nullptr);
 
     d->m_fillColor = realItem->fillColor();
+    d->m_scaleToItemSize = realItem->textureSize().isEmpty() ? QSizeF() : realItem->size();
     bool antialiasing = realItem->antialiasing();
     if (antialiasing != d->m_antialiasing) {
         d->m_antialiasing = antialiasing;
@@ -331,18 +332,40 @@ void QCanvasPainterItemRenderer::initialize(QRhiCommandBuffer *cb)
         d->m_rt = renderTarget();
     }
 
-    // Set dpr and width & height from the colorTexture.
-    const qreal dpr = d->m_window->effectiveDevicePixelRatio();
-    d->m_itemData.devicePixelRatio = float(dpr);
-    if (auto ct = colorTexture()) {
-        d->m_itemData.width = int(ct->pixelSize().width() / dpr);
-        d->m_itemData.height = int(ct->pixelSize().height() / dpr);
-    } else if (auto msaacb = msaaColorBuffer()) {
-        d->m_itemData.width = int(msaacb->pixelSize().width() / dpr);
-        d->m_itemData.height = int(msaacb->pixelSize().height() / dpr);
-    }
-
+    d->updateItemData(colorTexture(), msaaColorBuffer());
     d->m_initialized = true;
+}
+
+// Sets dpr and width & height from the color buffer. With a texture size, the
+// dpr covers the uniform part of the scale from the item to the buffer, and
+// the base transform the rest, unless it is less than a pixel.
+void QCanvasPainterItemRendererPrivate::updateItemData(QRhiTexture *colorTexture,
+                                                       QRhiRenderBuffer *msaaColorBuffer)
+{
+    QSize pixelSize;
+    if (colorTexture)
+        pixelSize = colorTexture->pixelSize();
+    else if (msaaColorBuffer)
+        pixelSize = msaaColorBuffer->pixelSize();
+    qreal dpr = m_window->effectiveDevicePixelRatio();
+    m_baseTransform.reset();
+    if (!m_scaleToItemSize.isEmpty() && !pixelSize.isEmpty()) {
+        const qreal sx = pixelSize.width() / m_scaleToItemSize.width();
+        const qreal sy = pixelSize.height() / m_scaleToItemSize.height();
+        dpr = std::min(sx, sy);
+        // Such as when the texture size is rounded from a fractional item size
+        const bool uniform = (sx - dpr) * m_scaleToItemSize.width() < 1.0
+                && (sy - dpr) * m_scaleToItemSize.height() < 1.0;
+        if (!uniform)
+            m_baseTransform = QTransform::fromScale(sx / dpr, sy / dpr);
+        m_itemData.devicePixelRatio = float(dpr);
+        m_itemData.width = qRound(m_scaleToItemSize.width());
+        m_itemData.height = qRound(m_scaleToItemSize.height());
+        return;
+    }
+    m_itemData.devicePixelRatio = float(dpr);
+    m_itemData.width = int(pixelSize.width() / dpr);
+    m_itemData.height = int(pixelSize.height() / dpr);
 }
 
 /*!
@@ -355,6 +378,8 @@ void QCanvasPainterItemRenderer::render(QRhiCommandBuffer *cb)
         return;
 
     d->m_currentCb = cb;
+    // synchronize() is called after initialize()
+    d->updateItemData(colorTexture(), msaaColorBuffer());
 
     QCanvasRhiPaintDriver *pd = d->m_factory->paintDriver();
     QCanvasPainter *painter = d->m_factory->painter();
@@ -387,6 +412,8 @@ void QCanvasPainterItemRenderer::render(QRhiCommandBuffer *cb)
         const float dpr = d->m_itemData.devicePixelRatio;
         const QSize outputLogicalSize = d->m_rt->pixelSize() / dpr;
         pd->beginPaint(cb, d->m_rt, d->m_fillColor, outputLogicalSize, dpr);
+        if (!d->m_baseTransform.isIdentity())
+            engine->setBaseTransform(d->m_baseTransform);
 
         paint(painter);
 

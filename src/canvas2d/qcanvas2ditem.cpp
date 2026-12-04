@@ -172,6 +172,8 @@ QCanvas2DItem::QCanvas2DItem(QQuickItem *parent)
 {
     Q_D(QCanvas2DItem);
     d->painterItem = new QCanvas2DPainterItem(this);
+    connect(d->painterItem, &QCanvasPainterItem::textureSizeChanged,
+            this, &QCanvas2DItem::textureSizeChanged);
     d->painterItem->setAntialiasing(antialiasing());
     connect(this, &QQuickItem::antialiasingChanged, d->painterItem, [this]() {
         d_func()->painterItem->setAntialiasing(antialiasing());
@@ -214,6 +216,45 @@ void QCanvas2DItem::setFillColor(QColor color)
         return;
     d->painterItem->setFillColor(color);
     Q_EMIT fillColorChanged();
+}
+
+/*!
+    \qmlproperty size Canvas2D::textureSize
+    \since 6.13
+
+    The pixel size of the texture that the canvas renders into. The drawing
+    keeps the coordinates of the item, so the same drawing renders sharper or
+    coarser, scaled to the size of the item. If the size doesn't have the
+    aspect ratio of the item, the drawing is stretched to it.
+
+    By default, the size is (0, 0) and the texture follows the size of the item
+    and the \l{QQuickWindow::effectiveDevicePixelRatio()}{device pixel ratio}
+    of the window. Set it when an ancestor scales the canvas up, for example
+    in a zoomed in view, so that the drawing stays sharp. Changing the size
+    reallocates the texture, so avoid changing it on every frame of an
+    animation. Instead, switch between two sizes at the start or the end of
+    the animation.
+
+    \code
+    Canvas2D {
+        width: 200
+        height: 200
+        textureSize: zoomed ? Qt.size(800, 800) : Qt.size(0, 0)
+    }
+    \endcode
+
+    \sa QCanvasPainterItem::textureSize
+*/
+QSize QCanvas2DItem::textureSize() const
+{
+    Q_D(const QCanvas2DItem);
+    return d->painterItem->textureSize();
+}
+
+void QCanvas2DItem::setTextureSize(QSize size)
+{
+    Q_D(QCanvas2DItem);
+    d->painterItem->setTextureSize(size);
 }
 
 /*!
