@@ -55,6 +55,10 @@ void GalleryItemRenderer::initializeResources(QCanvasPainter *painter)
                                      QCanvasPainter::ImageFlag::GenerateMipmaps);
     image3NearestMips = painter->addImage(QImage(":/images/pattern2.png"),
                                             QCanvasPainter::ImageFlag::Nearest | QCanvasPainter::ImageFlag::GenerateMipmaps);
+    // Tileable noise for the flame brush
+    m_flameNoise = painter->addImage(QImage(":/images/flamenoise.png"),
+                                     QCanvasPainter::ImageFlag::Repeat);
+    m_flameBrush.setNoiseTexture(m_flameNoise);
 }
 //![initialize]
 
@@ -80,10 +84,13 @@ void GalleryItemRenderer::synchronizeData(QCanvasPainterItem *item)
         if (m_viewIndex == 4 || m_viewIndex == 14) {
             // Animate the views with custom brushes
             m_customBrush.setAnimationRunning(true);
-            m_customBrush2.setAnimationRunning(true);
+            m_flameBrush.setAnimationRunning(true);
             m_customBrush3.setAnimationRunning(true);
             m_customBrush4.setAnimationRunning(true);
             m_chargeBrush.setAnimationRunning(true);
+            m_liquidBrush.setAnimationRunning(true);
+            m_pulseLineBrush.setAnimationRunning(true);
+            m_arrowsBrush.setAnimationRunning(true);
         }
     }
 
@@ -1571,59 +1578,93 @@ void GalleryItemRenderer::drawRectangularShadows() {
 
 void GalleryItemRenderer::drawCustomBrushes() {
     float w = width() * 0.8;
-    float h = w * 0.3;
+    float h = w * 0.2;
     float posX = width() * 0.5 - w * 0.5;
     float posY = m_topMargin;
     float margin = width()*0.02f;
     float border = h * 0.1;
 
-    QRectF rect1(posX,posY,w,h);
-    // Set the color for custom brush
-    m_customBrush.setCloudColor(QColorConstants::Red);
-    painter()->setAntialias(1.0f);
+    QRectF rect1(posX,posY,w*0.5 - margin,h*2);
+    // Liquid with bubbles, and pulses flowing around it
+    m_liquidBrush.setLiquidColor(QColor(0x5ad2ff));
+    m_liquidBrush.setLevel(0.3f + 0.5f * m_animationSine);
+    m_pulseLineBrush.setLineColor(QColor(0x5ef2ff));
+    m_pulseLineBrush.setSpeed(w * 0.4f);
+    m_pulseLineBrush.setSpacing(w * 0.5f);
+    m_pulseLineBrush.setFadeIn(0.0f);
+    painter()->setFillStyle(m_liquidBrush);
+    painter()->setStrokeStyle(m_pulseLineBrush);
     painter()->setLineWidth(border);
-    painter()->setFillStyle(m_customBrush);
-    painter()->setStrokeStyle(Qt::transparent);
     painter()->beginPath();
     painter()->roundRect(rect1, border * 2);
     painter()->fill();
     painter()->stroke();
 
-    posY += h + border + margin;
-    QRectF rect2(posX,posY,w,h);
-    // Adjust the color of the brush
-    m_customBrush.setCloudColor(QColorConstants::Yellow);
-    painter()->setStrokeStyle(m_customBrush);
-    painter()->setFillStyle(Qt::transparent);
+    QRectF rect2(posX + w*0.5 + margin,posY,w*0.5 - margin,h*2);
+    // Adjust the colors of the brushes
+    m_customBrush.setCloudColor(QColor(0xe0b080));
+    m_flameBrush.setCoreColor(QColor(0xfff6d0));
+    m_flameBrush.setFlameColor(QColor(0xff8a1c));
+    m_flameBrush.setTipColor(QColor(0xd0200a));
+    m_flameBrush.setSpeed(0.4);
+    painter()->setStrokeStyle(m_flameBrush);
+    painter()->setFillStyle(m_customBrush);
+    painter()->setLineWidth(border * 3.0f);
     painter()->beginPath();
     painter()->roundRect(rect2, border * 2);
     painter()->fill();
     painter()->stroke();
 
-    posY += h + border + margin;
-    QRectF rect3(posX,posY,w,h);
-    // Adjust the colors of the brushes
-    m_customBrush.setCloudColor(QColorConstants::White);
-    m_customBrush2.setPhase(QVector3D(1.0f, 1.0f, 1.0f));
-    painter()->setStrokeStyle(m_customBrush2);
-    painter()->setFillStyle(m_customBrush);
-    painter()->setLineWidth(border*0.3);
-    painter()->beginPath();
-    painter()->roundRect(rect3, border * 2);
-    painter()->fill();
-    painter()->stroke();
-
-    posY += h + border + margin;
+    posY += 2 * h + border + 2 * margin;
     posX = width() * 0.5 - w * 0.5;
     painter()->beginPath();
     painter()->moveTo(posX, posY);
     painter()->bezierCurveTo(posX+w*0.2f*m_animationSine, posY+h*0.8f*m_animationSine, posX+w*0.8f*m_animationSine, posY-h*0.2f*m_animationSine, posX+w, posY+h);
     painter()->setLineCap(QCanvasPainter::LineCap::Round);
+
     // The charging brush uses the position along the stroke
     m_chargeBrush.setProgress(m_animationSine);
     painter()->setStrokeStyle(m_chargeBrush);
     painter()->setLineWidth(w * 0.04f);
     painter()->stroke();
+
+    posY += h + margin;
+    painter()->beginPath();
+    painter()->moveTo(posX, posY);
+    painter()->bezierCurveTo(posX+w*0.2f*m_animationSine, posY+h*0.8f*m_animationSine, posX+w*0.8f*m_animationSine, posY-h*0.2f*m_animationSine, posX+w, posY+h);
+    painter()->setLineCap(QCanvasPainter::LineCap::Butt);
+    // Adjust the colors of the flames
+    m_flameBrush.setCoreColor(QColor(0xf4f0ff));
+    m_flameBrush.setFlameColor(QColor(0x8a7cff));
+    m_flameBrush.setTipColor(QColor(0x3a28d0));
+    painter()->setStrokeStyle(m_flameBrush);
+    painter()->setLineWidth(w * 0.08f);
+    painter()->stroke();
+
+    posY += h + margin;
+    painter()->beginPath();
+    painter()->moveTo(posX, posY);
+    painter()->bezierCurveTo(posX+w*0.2f*m_animationSine, posY+h*0.8f*m_animationSine, posX+w*0.8f*m_animationSine, posY-h*0.2f*m_animationSine, posX+w, posY+h);
+    // Faster and denser pulses on a thinner line
+    m_pulseLineBrush.setLineColor(QColor(0xff5fa8));
+    m_pulseLineBrush.setSpeed(w * 0.6f);
+    m_pulseLineBrush.setSpacing(w * 0.25f);
+    m_pulseLineBrush.setFadeIn(w * 0.1f);
+    painter()->setStrokeStyle(m_pulseLineBrush);
+    painter()->setLineWidth(w * 0.02f);
+    painter()->stroke();
+
+    posY += h + margin;
+    painter()->beginPath();
+    painter()->moveTo(posX, posY);
+    painter()->bezierCurveTo(posX+w*0.2f*m_animationSine, posY+h*0.8f*m_animationSine, posX+w*0.8f*m_animationSine, posY-h*0.2f*m_animationSine, posX+w, posY+h);
+    // Arrows that change their size and color along the stroke
+    m_arrowsBrush.setPeriod(w * 0.06f);
+    m_arrowsBrush.setSpeed(w * 0.06f);
+    painter()->setStrokeStyle(m_arrowsBrush);
+    painter()->setLineWidth(w * 0.06f);
+    painter()->stroke();
+    painter()->setLineCap(QCanvasPainter::LineCap::Round);
 }
 
 void GalleryItemRenderer::drawTextsFonts() {

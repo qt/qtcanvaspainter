@@ -36,6 +36,7 @@ qt_add_qml_module(qcgalleryexample
         images/gradient1.png
         images/gradient2.png
         images/gradient3.png
+        images/flamenoise.png
     NO_RESOURCE_TARGET_PATH
 )
 
@@ -56,8 +57,8 @@ qt_add_canvas_brush(qcgalleryexample ElectricCloudsBrush
     GENERATE_CLASS
 )
 #! [brushes]
-qt_add_canvas_brush(qcgalleryexample PlasmaBrush
-    FRAGMENT plasma.frag
+qt_add_canvas_brush(qcgalleryexample FlameBrush
+    FRAGMENT flame.frag
     PREFIX /qcgalleryexample
     GENERATE_CLASS
 )
@@ -74,6 +75,21 @@ qt_add_canvas_brush(qcgalleryexample GlowTextBrush
 )
 qt_add_canvas_brush(qcgalleryexample ChargeStrokeBrush
     FRAGMENT chargestroke.frag
+    PREFIX /qcgalleryexample
+    GENERATE_CLASS
+)
+qt_add_canvas_brush(qcgalleryexample LiquidBrush
+    FRAGMENT liquid.frag
+    PREFIX /qcgalleryexample
+    GENERATE_CLASS
+)
+qt_add_canvas_brush(qcgalleryexample PulseLineBrush
+    FRAGMENT pulseline.frag
+    PREFIX /qcgalleryexample
+    GENERATE_CLASS
+)
+qt_add_canvas_brush(qcgalleryexample ArrowsBrush
+    FRAGMENT arrows.frag
     PREFIX /qcgalleryexample
     GENERATE_CLASS
 )
