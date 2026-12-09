@@ -108,7 +108,7 @@ Rectangle {
             ctx.stroke(graphPath3, graphPathGroup);
 
             // Simple path, clearing resources.
-            // Shows 1 circle.
+            // Shows 2 circles.
             ctx.cleanupResources();
             const circlePath = ctx.createPath2D();
             if (circlePath.isEmpty())
@@ -119,7 +119,7 @@ Rectangle {
             circlePath2.circle(580, 20, 15);
             ctx.fill(circlePath2, circlePathGroup2);
             ctx.stroke(circlePath2, circlePathGroup2);
-            // Remove the first circle
+            // Remove the first circle, not affecting the painting.
             ctx.removePathGroup(circlePathGroup);
             ctx.cleanupResources();
         }
