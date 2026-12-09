@@ -4841,8 +4841,11 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_cleanupResources(const QV
 /*!
     \qmlmethod void Canvas2DContext::removePathGroup(int pathGroup)
 
-    Removes \a pathGroup from the painter cache. Calling fill() or stroke()
-    for \a pathGroup after this, will regenerate the path into the group cache.
+    Removes \a pathGroup from the painter cache when the next painting
+    begins. Until then, \a pathGroup is kept, so that the fill() and
+    stroke() calls already made with it in the current painting are still
+    drawn. From the next painting on, calling fill() or stroke() for
+    \a pathGroup regenerates the path into the group cache.
 
     \note This does not need to be normally called as paths are removed
     in the painter destructor. Only use this to reduce memory
