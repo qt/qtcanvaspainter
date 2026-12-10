@@ -64,7 +64,6 @@ private:
 
     inline QRectF takeRect() { return rects.at(rectIdx++); }
 
-    inline QPainterPath takePath() { return paths.at(pathIdx++); }
     inline const QCanvasPath& takeCanvasPath() { return canvasPaths.at(canvasPathIdx++); }
 
     inline const QImage& takeImage() { return images.at(imageIdx++); }
@@ -87,7 +86,6 @@ private:
     int colorIdx = 0;
     int matrixIdx = 0;
     int brushIdx = 0;
-    int pathIdx = 0;
     int canvasPathIdx = 0;
     int imageIdx = 0;
     int fontIdx = 0;
@@ -108,7 +106,6 @@ private:
     QList<QColor> colors;
     QList<QTransform> matrixes;
     QList<QCanvasBrush> brushes;
-    QList<QPainterPath> paths;
     QList<QCanvasPath> canvasPaths;
     QList<QImage> images;
     QList<QFont> fonts;

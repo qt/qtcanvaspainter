@@ -562,7 +562,7 @@ Item {
             ctx.rotate(rotateAngle);
             if (isCanvas2D) {
                 ctx.moveTo(0.5 * leafWidth, 0.5 * leafHeight);
-                ctx.ellipse(0, 0.5 * leafHeight, 0.5 * leafWidth, 0.5 * leafHeight, 0, 0, 2 * Math.PI);
+                ctx.ellipse(0, 0.5 * leafHeight, 0.5 * leafWidth, 0.5 * leafHeight);
                 // Alternative for Qt Quick Canvas compatibility:
                 //ctx.ellipseRect(-0.5 * leafWidth, 0, leafWidth, leafHeight, 0);
             } else {

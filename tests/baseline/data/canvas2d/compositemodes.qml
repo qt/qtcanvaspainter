@@ -43,7 +43,7 @@ Rectangle {
         function drawCompositeItem(ctx, x, y, w, h, mode) {
             ctx.globalCompositeOperation = "source-over";
             ctx.beginPath();
-            ctx.rect(x, y, w, h * 0.7, w * 0.2);
+            ctx.rect(x, y, w, h * 0.7);
             ctx.fillStyle = "#DFD0B8";
             ctx.fill();
             ctx.strokeStyle = "#ffffff";

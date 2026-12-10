@@ -7,53 +7,25 @@
 #include "qcanvas2ditem_p.h"
 #include "qcanvas2dutils_p.h"
 
-#include <QtCanvasPainter/qcanvasgradient.h>
-#include <QtCanvasPainter/qcanvaslineargradient.h>
-#include <QtCanvasPainter/qcanvasradialgradient.h>
-#include <QtCanvasPainter/qcanvasconicalgradient.h>
-#include <QtCanvasPainter/qcanvasboxgradient.h>
-#include <QtCanvasPainter/qcanvasboxshadow.h>
-#include <QtCanvasPainter/qcanvasimagepattern.h>
-#include <QtCanvasPainter/qcanvasgridpattern.h>
-#include <QtCanvasPainter/qcanvascustombrush.h>
-#include <QtCanvasPainter/qcanvaspath.h>
+#include <QtQuick/private/qquickimage_p.h>
 
-#include <QtQuick/private/qquickitem_p.h>
-#include <QtQuick/qsgrendererinterface.h>
-#include <QtQuick/private/qsgcontext_p.h>
-#include <QtQuick/private/qquickimage_p_p.h>
-#include <QtQuick/private/qquickwindow_p.h>
-#include <QtQuick/private/qsgdefaultrendercontext_p.h>
-
-#include <QtQml/qqmlinfo.h>
-#include <QtQml/qqmlengine.h>
+#include <QtQml/qjsengine.h>
 #include <QtQml/qqmlfile.h>
-#include <QtQml/private/qv4arrayobject_p.h>
-#include <QtQml/private/qv4domerrors_p.h>
-#include <QtQml/private/qv4engine_p.h>
-#include <QtQml/private/qv4object_p.h>
-#include <QtQml/private/qv4qobjectwrapper_p.h>
-#include <QtQml/private/qv4value_p.h>
-#include <QtQml/private/qv4functionobject_p.h>
-#include <QtQml/private/qv4objectproto_p.h>
-#include <QtQml/private/qv4scopedvalue_p.h>
+#include <QtQml/qqmlinfo.h>
+
+#include <QtGui/qfontmetrics.h>
 
 #include <QtCore/qdatetime.h>
 #include <QtCore/qdir.h>
 #include <QtCore/qfileinfo.h>
-#include <QtCore/qmath.h>
-#include <QtCore/qlist.h>
-#include <QtCore/qnumeric.h>
-#include <QtCore/qpointer.h>
 
-#include <QtGui/qguiapplication.h>
-
-#include <cmath>
-#if defined(Q_OS_QNX) || defined(Q_OS_ANDROID)
-#include <ctype.h>
-#endif
+#include <algorithm>
+#include <optional>
 
 QT_BEGIN_NAMESPACE
+
+using namespace Qt::StringLiterals;
+
 /*!
     \qmltype Canvas2DContext
     \inqmlmodule QtCanvas2D
@@ -149,305 +121,218 @@ QT_BEGIN_NAMESPACE
     \endtable
 */
 
+namespace {
 
-#define CHECK_CONTEXT(r)     if (!r || !r->d()->context() || !r->d()->context()->bufferValid()) \
-THROW_GENERIC_ERROR("Not a Context2D object");
-
-class QCanvas2DContextEngineData : public QV4::ExecutionEngine::Deletable
+// The names of the enum values in the Canvas2D API. The first name of each
+// value is the one that the getters return.
+template <typename E>
+struct EnumName
 {
-public:
-    QCanvas2DContextEngineData(QV4::ExecutionEngine *engine);
-    ~QCanvas2DContextEngineData();
-
-    QV4::PersistentValue contextPrototype;
+    QLatin1StringView name;
+    E value;
 };
 
-V4_DEFINE_EXTENSION(QCanvas2DContextEngineData, engineData)
+using P = QCanvasPainter;
 
-namespace QV4 {
-namespace Heap {
-
-struct QCanvasJSContext2D : Object {
-    void init()
-    {
-        Object::init();
-        m_context = nullptr;
-    }
-
-    void destroy()
-    {
-        delete m_context;
-        Object::destroy();
-    }
-
-    QCanvas2DContext *context() { return m_context ? *m_context : nullptr; }
-    void setContext(QCanvas2DContext *context)
-    {
-        if (m_context)
-            *m_context = context;
-        else
-            m_context = new QPointer<QCanvas2DContext>(context);
-    }
-
-private:
-    QPointer<QCanvas2DContext>* m_context;
+constexpr EnumName<P::CompositeOperation> compositeOperations[] = {
+    { "source-over"_L1, P::CompositeOperation::SourceOver },
+    { "source-atop"_L1, P::CompositeOperation::SourceAtop },
+    { "destination-out"_L1, P::CompositeOperation::DestinationOut },
 };
 
-struct QCanvasJSContext2DPrototype : Object {
-    void init() { Object::init(); }
+constexpr EnumName<P::FillRule> fillRules[] = {
+    { "nonzero"_L1, P::FillRule::NonZero },
+    { "evenodd"_L1, P::FillRule::EvenOdd },
+    { "WindingFill"_L1, P::FillRule::NonZero },
+    { "OddEvenFill"_L1, P::FillRule::EvenOdd },
 };
 
-} // Heap
-} // QV4
+constexpr EnumName<P::PathWinding> pathWindings[] = {
+    { "counterclockwise"_L1, P::PathWinding::CounterClockWise },
+    { "clockwise"_L1, P::PathWinding::ClockWise },
+    { "CounterClockWise"_L1, P::PathWinding::CounterClockWise },
+    { "ClockWise"_L1, P::PathWinding::ClockWise },
+};
 
+constexpr EnumName<P::LineCap> lineCaps[] = {
+    { "butt"_L1, P::LineCap::Butt },
+    { "round"_L1, P::LineCap::Round },
+    { "square"_L1, P::LineCap::Square },
+};
 
-struct QCanvasJSContext2D : public QV4::Object
+constexpr EnumName<P::LineJoin> lineJoins[] = {
+    { "miter"_L1, P::LineJoin::Miter },
+    { "round"_L1, P::LineJoin::Round },
+    { "bevel"_L1, P::LineJoin::Bevel },
+};
+
+constexpr EnumName<P::TextAlign> textAligns[] = {
+    { "start"_L1, P::TextAlign::Start },
+    { "end"_L1, P::TextAlign::End },
+    { "left"_L1, P::TextAlign::Left },
+    { "right"_L1, P::TextAlign::Right },
+    { "center"_L1, P::TextAlign::Center },
+};
+
+constexpr EnumName<P::TextBaseline> textBaselines[] = {
+    { "alphabetic"_L1, P::TextBaseline::Alphabetic },
+    { "top"_L1, P::TextBaseline::Top },
+    { "hanging"_L1, P::TextBaseline::Hanging },
+    { "middle"_L1, P::TextBaseline::Middle },
+    { "bottom"_L1, P::TextBaseline::Bottom },
+};
+
+constexpr EnumName<P::WrapMode> wrapModes[] = {
+    { "nowrap"_L1, P::WrapMode::NoWrap },
+    { "wrap"_L1, P::WrapMode::Wrap },
+    { "wordwrap"_L1, P::WrapMode::WordWrap },
+    { "wrapanywhere"_L1, P::WrapMode::WrapAnywhere },
+};
+
+constexpr EnumName<P::TextDirection> textDirections[] = {
+    { "inherit"_L1, P::TextDirection::Inherit },
+    { "ltr"_L1, P::TextDirection::LeftToRight },
+    { "rtl"_L1, P::TextDirection::RightToLeft },
+    { "auto"_L1, P::TextDirection::Auto },
+};
+
+template <typename E, size_t N>
+std::optional<E> enumValue(const EnumName<E> (&names)[N], QStringView name)
 {
-    V4_OBJECT2(QCanvasJSContext2D, QV4::Object)
-    V4_NEEDS_DESTROY
-
-    static QV4::ReturnedValue method_get_globalAlpha(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_set_globalAlpha(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_get_globalBrightness(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_set_globalBrightness(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_get_globalContrast(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_set_globalContrast(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_get_globalSaturation(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_set_globalSaturation(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_get_globalCompositeOperation(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_set_globalCompositeOperation(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_get_fillStyle(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_set_fillStyle(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_get_fillRule(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_set_fillRule(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_get_strokeStyle(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_set_strokeStyle(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-
-    static QV4::ReturnedValue method_get_lineCap(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_set_lineCap(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_get_lineJoin(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_set_lineJoin(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_get_lineWidth(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_set_lineWidth(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_get_miterLimit(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_set_miterLimit(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_set_lineDashOffset(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_get_lineDashOffset(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_get_antialias(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_set_antialias(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_get_font(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_set_font(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_get_textAlign(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_set_textAlign(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_get_textBaseline(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_set_textBaseline(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_get_textWrapMode(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_set_textWrapMode(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_get_textAntialias(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_set_textAntialias(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_get_textLineHeight(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_set_textLineHeight(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_get_textDirection(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_set_textDirection(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_get_highQualityStroking(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_set_highQualityStroking(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_get_windingEnforce(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_set_windingEnforce(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-};
-
-DEFINE_OBJECT_VTABLE(QCanvasJSContext2D);
-
-
-struct QCanvasJSContext2DPrototype : public QV4::Object
-{
-    V4_OBJECT2(QCanvasJSContext2DPrototype, QV4::Object)
-public:
-    static QV4::Heap::QCanvasJSContext2DPrototype *create(QV4::ExecutionEngine *engine)
-    {
-        QV4::Scope scope(engine);
-        QV4::Scoped<QCanvasJSContext2DPrototype> o(scope, engine->memoryManager->allocate<QCanvasJSContext2DPrototype>());
-        // Start: Path methods. These should match with Path2D & QCanvasPath
-        o->defineDefaultProperty(QStringLiteral("closePath"), method_closePath, 0);
-        o->defineDefaultProperty(QStringLiteral("moveTo"), method_moveTo, 0);
-        o->defineDefaultProperty(QStringLiteral("lineTo"), method_lineTo, 0);
-        o->defineDefaultProperty(QStringLiteral("bezierCurveTo"), method_bezierCurveTo, 0);
-        o->defineDefaultProperty(QStringLiteral("quadraticCurveTo"), method_quadraticCurveTo, 0);
-        o->defineDefaultProperty(QStringLiteral("arcTo"), method_arcTo, 0);
-        o->defineDefaultProperty(QStringLiteral("arc"), method_arc, 0);
-        o->defineDefaultProperty(QStringLiteral("rect"), method_rect, 0);
-        o->defineDefaultProperty(QStringLiteral("roundedRect"), method_roundedRect, 0);
-        o->defineDefaultProperty(QStringLiteral("roundRect"), method_roundRect, 0);
-        o->defineDefaultProperty(QStringLiteral("ellipse"), method_ellipse, 0);
-        o->defineDefaultProperty(QStringLiteral("ellipseRect"), method_ellipseRect, 0);
-        o->defineDefaultProperty(QStringLiteral("circle"), method_circle, 0);
-        o->defineDefaultProperty(QStringLiteral("beginSolidSubPath"), method_beginSolidSubPath, 0);
-        o->defineDefaultProperty(QStringLiteral("beginHoleSubPath"), method_beginHoleSubPath, 0);
-        o->defineDefaultProperty(QStringLiteral("addPath"), method_addPath, 0);
-        o->defineDefaultProperty(QStringLiteral("setPathWinding"), method_setPathWinding, 0);
-        // End: Path Methods.
-        o->defineDefaultProperty(QStringLiteral("restore"), method_restore, 0);
-        o->defineDefaultProperty(QStringLiteral("caretBlinkRate"), method_caretBlinkRate, 0);
-        o->defineDefaultProperty(QStringLiteral("clip"), method_clip, 0);
-        o->defineDefaultProperty(QStringLiteral("setClipRect"), method_setClipRect, 0);
-        o->defineDefaultProperty(QStringLiteral("resetClipping"), method_resetClipping, 0);
-        o->defineDefaultProperty(QStringLiteral("setTransform"), method_setTransform, 0);
-        o->defineDefaultProperty(QStringLiteral("getTransform"), method_getTransform, 0);
-        o->defineDefaultProperty(QStringLiteral("createPattern"), method_createPattern, 0);
-        o->defineDefaultProperty(QStringLiteral("createCustomBrush"), method_createCustomBrush, 1);
-        o->defineDefaultProperty(QStringLiteral("stroke"), method_stroke, 0);
-        o->defineDefaultProperty(QStringLiteral("measureText"), method_measureText, 0);
-        o->defineDefaultProperty(QStringLiteral("fill"), method_fill, 0);
-        o->defineDefaultProperty(QStringLiteral("save"), method_save, 0);
-        o->defineDefaultProperty(QStringLiteral("scale"), method_scale, 0);
-        o->defineDefaultProperty(QStringLiteral("drawImage"), method_drawImage, 0);
-        o->defineDefaultProperty(QStringLiteral("transform"), method_transform, 0);
-        o->defineDefaultProperty(QStringLiteral("fillText"), method_fillText, 0);
-        o->defineDefaultProperty(QStringLiteral("strokeText"), method_strokeText, 0);
-        o->defineDefaultProperty(QStringLiteral("translate"), method_translate, 0);
-        o->defineDefaultProperty(QStringLiteral("createRadialGradient"), method_createRadialGradient, 0);
-        o->defineDefaultProperty(QStringLiteral("createBoxGradient"), method_createBoxGradient, 0);
-        o->defineDefaultProperty(QStringLiteral("createBoxShadow"), method_createBoxShadow, 0);
-        o->defineDefaultProperty(QStringLiteral("createGridPattern"), method_createGridPattern, 0);
-        o->defineDefaultProperty(QStringLiteral("createPath2D"), method_createPath2D, 0);
-        o->defineDefaultProperty(QStringLiteral("createTransform2D"), method_createTransform2D, 0);
-        o->defineDefaultProperty(QStringLiteral("drawBoxShadow"), method_drawBoxShadow, 0);
-        // Note: Canvas Painter uses "skew" while Quick Canvas uses "shear", so support both.
-        o->defineDefaultProperty(QStringLiteral("skew"), method_shear, 0);
-        o->defineDefaultProperty(QStringLiteral("shear"), method_shear, 0);
-        o->defineDefaultProperty(QStringLiteral("isPointInPath"), method_isPointInPath, 0);
-        o->defineDefaultProperty(QStringLiteral("resetTransform"), method_resetTransform, 0);
-        o->defineDefaultProperty(QStringLiteral("fillRect"), method_fillRect, 0);
-        o->defineDefaultProperty(QStringLiteral("createConicalGradient"), method_createConicalGradient, 0);
-        o->defineDefaultProperty(QStringLiteral("createConicGradient"), method_createConicGradient, 0);
-        o->defineDefaultProperty(QStringLiteral("drawFocusRing"), method_drawFocusRing, 0);
-        o->defineDefaultProperty(QStringLiteral("beginPath"), method_beginPath, 0);
-        o->defineDefaultProperty(QStringLiteral("clearRect"), method_clearRect, 0);
-        o->defineDefaultProperty(QStringLiteral("reset"), method_reset, 0);
-        o->defineDefaultProperty(QStringLiteral("rotate"), method_rotate, 0);
-        o->defineDefaultProperty(QStringLiteral("setCaretSelectionRect"), method_setCaretSelectionRect, 0);
-        o->defineDefaultProperty(QStringLiteral("createImageData"), method_createImageData, 0);
-        o->defineDefaultProperty(QStringLiteral("putImageData"), method_putImageData, 0);
-        o->defineDefaultProperty(QStringLiteral("getImageData"), method_getImageData, 0);
-        o->defineDefaultProperty(QStringLiteral("createLinearGradient"), method_createLinearGradient, 0);
-        o->defineDefaultProperty(QStringLiteral("strokeRect"), method_strokeRect, 0);
-        o->defineDefaultProperty(QStringLiteral("setLineDash"), method_setLineDash, 0);
-        o->defineDefaultProperty(QStringLiteral("getLineDash"), method_getLineDash, 0);
-        o->defineDefaultProperty(QStringLiteral("cleanupResources"), method_cleanupResources, 0);
-        o->defineDefaultProperty(QStringLiteral("removePathGroup"), method_removePathGroup, 0);
-        o->defineAccessorProperty(QStringLiteral("canvas"), QCanvasJSContext2DPrototype::method_get_canvas, nullptr);
-
-        return o->d();
+    for (const auto &n : names) {
+        if (name == n.name)
+            return n.value;
     }
-
-    // Start: Path methods. These should match with Path2D & QCanvasPath
-    static QV4::ReturnedValue method_closePath(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_moveTo(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_lineTo(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_bezierCurveTo(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_quadraticCurveTo(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_arcTo(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_arc(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_rect(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_roundedRect(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_roundRect(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_ellipse(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_ellipseRect(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_circle(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_beginSolidSubPath(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_beginHoleSubPath(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_addPath(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_setPathWinding(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    // End: Path Methods.
-    static QV4::ReturnedValue method_get_canvas(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_restore(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_reset(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_save(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_rotate(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_scale(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_translate(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_setTransform(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_getTransform(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_transform(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_resetTransform(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_shear(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_createLinearGradient(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_createRadialGradient(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_createConicalGradient(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_createConicGradient(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_createBoxGradient(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_createBoxShadow(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_createGridPattern(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_createPath2D(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_createTransform2D(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_drawBoxShadow(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_createPattern(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_createCustomBrush(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_clearRect(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_fillRect(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_strokeRect(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_beginPath(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_clip(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_setClipRect(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_resetClipping(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_fill(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_stroke(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_isPointInPath(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_drawFocusRing(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_setCaretSelectionRect(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_caretBlinkRate(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_fillText(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_strokeText(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_measureText(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_drawImage(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_createImageData(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_getImageData(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_putImageData(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_setLineDash(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_getLineDash(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_cleanupResources(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-    static QV4::ReturnedValue method_removePathGroup(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc);
-
-};
-
-DEFINE_OBJECT_VTABLE(QCanvasJSContext2DPrototype);
-
-static QCanvasPainter::CompositeOperation qcanvas_composite_mode_from_string(const QString &compositeOperator)
-{
-    if (compositeOperator == QStringLiteral("source-over")) {
-        return QCanvasPainter::CompositeOperation::SourceOver;
-    } else if (compositeOperator == QStringLiteral("source-atop")) {
-        return QCanvasPainter::CompositeOperation::SourceAtop;
-    } else if (compositeOperator == QStringLiteral("destination-out")) {
-        return QCanvasPainter::CompositeOperation::DestinationOut;
-    }
-    return QCanvasPainter::CompositeOperation::SourceOver;
+    return std::nullopt;
 }
 
-static QString qcanvas_composite_mode_to_string(QCanvasPainter::CompositeOperation op)
+template <typename E, size_t N>
+QString enumName(const EnumName<E> (&names)[N], E value)
 {
-    switch (op) {
-    case QCanvasPainter::CompositeOperation::SourceOver:
-        return QStringLiteral("source-over");
-    case QCanvasPainter::CompositeOperation::SourceAtop:
-        return QStringLiteral("source-atop");
-    case QCanvasPainter::CompositeOperation::DestinationOut:
-        return QStringLiteral("destination-out");
-    default:
-        break;
+    for (const auto &n : names) {
+        if (n.value == value)
+            return n.name;
     }
-    return QString();
+    return names[0].name;
 }
 
-static QCanvasPainter::FillRule qcanvas_fill_rule_from_string(const QString &fillRule)
+// Sets the value, and returns whether it changed
+template <typename T>
+bool update(T &field, const T &value)
 {
-    if (fillRule == QStringLiteral("evenodd") || fillRule == QStringLiteral("OddEvenFill"))
-        return QCanvasPainter::FillRule::EvenOdd;
-    return QCanvasPainter::FillRule::NonZero;
+    if (field == value)
+        return false;
+    field = value;
+    return true;
 }
 
-//static script functions
+template <typename... T>
+bool isFinite(T... values)
+{
+    return (qIsFinite(values) && ...);
+}
 
-// ******************** Start: Path methods. ********************
+template <typename... Brushes>
+QCanvasBrush brushFrom(const QVariant &value)
+{
+    QCanvasBrush brush;
+    (void)((value.metaType() == QMetaType::fromType<Brushes>()
+            && (brush = *static_cast<const Brushes *>(value.constData()), true)) || ...);
+    return brush;
+}
+
+// A fill or stroke style is a color, as a string or a QML color, or a brush
+bool toStyle(const QVariant &value, QColor *color, QCanvasBrush *brush)
+{
+    if (value.metaType() == QMetaType::fromType<QColor>()) {
+        *color = value.value<QColor>();
+        return color->isValid();
+    }
+    if (value.metaType() == QMetaType::fromType<QString>()) {
+        *color = QColor::fromString(value.toString());
+        return color->isValid();
+    }
+    *brush = brushFrom<QCanvasLinearGradient, QCanvasRadialGradient, QCanvasConicalGradient,
+                       QCanvasBoxGradient, QCanvasBoxShadow, QCanvasGridPattern,
+                       QCanvasImagePattern, QCanvasCustomBrush, QCanvasBrush>(value);
+    return brush->type() != QCanvasBrush::BrushType::Invalid;
+}
+
+// Colors as #RRGGBB with full alpha, #AARRGGBB otherwise, and brushes as assigned
+QVariant styleValue(QColor color, const QVariant &brush)
+{
+    if (!color.isValid())
+        return brush;
+    color = color.toRgb();
+    return color.name(color.alpha() == 255 ? QColor::HexRgb : QColor::HexArgb);
+}
+
+// The affine part of a transform, as Canvas2D does not support perspective
+std::optional<QTransform> toAffine(const QTransform &t)
+{
+    if (!isFinite(t.m11(), t.m12(), t.m21(), t.m22(), t.m31(), t.m32()))
+        return std::nullopt;
+    return QTransform(t.m11(), t.m12(), t.m21(), t.m22(), t.m31(), t.m32());
+}
+
+// Returns the file path of a brush file given in QML
+QString brushFilePath(const QCanvas2DItem *canvas, const QString &path)
+{
+    if (path.startsWith(u':') || QDir::isAbsolutePath(path))
+        return path;
+    const QUrl url = canvas->resolvedUrl(QUrl(path));
+    const QString file = QQmlFile::urlToLocalFileOrQrc(url);
+    if (file.isEmpty())
+        qmlWarning(canvas) << "createCustomBrush(): Only local files and resources are supported:" << url;
+    return file;
+}
+
+// The modification times of a file and of its directory, and the size of the
+// file. They change when the file, or its shaders next to it, are written.
+std::array<qint64, 3> fileStamp(const QString &file)
+{
+    const QFileInfo info(file);
+    const QFileInfo dir(info.absolutePath());
+    return { info.lastModified().toMSecsSinceEpoch(), info.size(),
+             dir.lastModified().toMSecsSinceEpoch() };
+}
+
+} // namespace
+
+QCanvas2DContext::QCanvas2DContext(QCanvas2DItem *canvas)
+    : QObject(canvas)
+    , m_canvas(canvas)
+    , m_buffer(new QCanvas2DCommandBuffer)
+{
+    QJSEngine::setObjectOwnership(this, QJSEngine::CppOwnership);
+    m_customBrushes.setMaxCost(32);
+    reset();
+}
+
+QCanvas2DContext::~QCanvas2DContext()
+{
+    delete m_buffer;
+}
+
+bool QCanvas2DContext::isContextName(QStringView name)
+{
+    return name.compare("2d"_L1, Qt::CaseInsensitive) == 0;
+}
+
+void QCanvas2DContext::flush()
+{
+    // Each paint starts with the default state
+    reset();
+    m_canvas->setCcb(m_buffer);
+}
+
+void QCanvas2DContext::throwError(QJSValue::ErrorType type, const QString &message) const
+{
+    if (QJSEngine *engine = qjsEngine(m_canvas))
+        engine->throwError(type, message);
+}
+
+// ******************** Path methods ********************
 
 /*!
   \qmlmethod void Canvas2DContext::closePath()
@@ -461,14 +346,9 @@ static QCanvasPainter::FillRule qcanvas_fill_rule_from_string(const QString &fil
 
    \sa {http://www.w3.org/TR/2dcontext/#dom-context-2d-closepath}{W3C 2d context standard for closePath}
   */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_closePath(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+void QCanvas2DContext::closePath()
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    r->d()->context()->buffer()->closePath();
-    RETURN_UNDEFINED();
+    m_buffer->closePath();
 }
 
 /*!
@@ -476,22 +356,10 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_closePath(const QV4::Func
 
    Creates a new subpath with a point at (\a x, \a y).
  */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_moveTo(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::moveTo(qreal x, qreal y)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (argc >= 2) {
-        qreal x = argv[0].toNumber();
-        qreal y = argv[1].toNumber();
-
-        if (!qt_is_finite(x) || !qt_is_finite(y))
-            RETURN_UNDEFINED();
-        r->d()->context()->buffer()->moveTo(x, y);
-    }
-
-    RETURN_UNDEFINED();
+    if (isFinite(x, y))
+        m_buffer->moveTo(x, y);
 }
 
 /*!
@@ -511,23 +379,10 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_moveTo(const QV4::Functio
     \endcode
     \endtable
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_lineTo(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::lineTo(qreal x, qreal y)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (argc >= 2) {
-        qreal x = argv[0].toNumber();
-        qreal y = argv[1].toNumber();
-
-        if (!qt_is_finite(x) || !qt_is_finite(y))
-            RETURN_UNDEFINED();
-
-        r->d()->context()->buffer()->lineTo(x, y);
-    }
-
-    RETURN_UNDEFINED();
+    if (isFinite(x, y))
+        m_buffer->lineTo(x, y);
 }
 
 /*!
@@ -549,26 +404,11 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_lineTo(const QV4::Functio
 
   \sa {http://www.w3.org/TR/2dcontext/#dom-context-2d-beziercurveto}{W3C 2d context standard for bezierCurveTo}
   */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_bezierCurveTo(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::bezierCurveTo(qreal cp1x, qreal cp1y, qreal cp2x, qreal cp2y,
+                                     qreal x, qreal y)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (argc >= 6) {
-        qreal cp1x = argv[0].toNumber();
-        qreal cp1y = argv[1].toNumber();
-        qreal cp2x = argv[2].toNumber();
-        qreal cp2y = argv[3].toNumber();
-        qreal x = argv[4].toNumber();
-        qreal y = argv[5].toNumber();
-
-        if (!qt_is_finite(cp1x) || !qt_is_finite(cp1y) || !qt_is_finite(cp2x) || !qt_is_finite(cp2y) || !qt_is_finite(x) || !qt_is_finite(y))
-            RETURN_UNDEFINED();
-
-        r->d()->context()->buffer()->bezierCurveTo(cp1x, cp1y, cp2x, cp2y, x, y);
-    }
-    RETURN_UNDEFINED();
+    if (isFinite(cp1x, cp1y, cp2x, cp2y, x, y))
+        m_buffer->bezierCurveTo(cp1x, cp1y, cp2x, cp2y, x, y);
 }
 
 /*!
@@ -592,25 +432,10 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_bezierCurveTo(const QV4::
 
     \sa {http://www.w3.org/TR/2dcontext/#dom-context-2d-quadraticcurveto}{W3C 2d context standard for quadraticCurveTo}
  */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_quadraticCurveTo(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::quadraticCurveTo(qreal cpx, qreal cpy, qreal x, qreal y)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (argc >= 4) {
-        qreal cpx = argv[0].toNumber();
-        qreal cpy = argv[1].toNumber();
-        qreal x = argv[2].toNumber();
-        qreal y = argv[3].toNumber();
-
-        if (!qt_is_finite(cpx) || !qt_is_finite(cpy) || !qt_is_finite(x) || !qt_is_finite(y))
-            RETURN_UNDEFINED();
-
-        r->d()->context()->buffer()->quadraticCurveTo(cpx, cpy, x, y);
-    }
-
-    RETURN_UNDEFINED();
+    if (isFinite(cpx, cpy, x, y))
+        m_buffer->quadraticCurveTo(cpx, cpy, x, y);
 }
 
 /*!
@@ -637,35 +462,12 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_quadraticCurveTo(const QV
     \sa arc, {http://www.w3.org/TR/2dcontext/#dom-context-2d-arcto}{W3C's 2D
     Context Standard for arcTo()}
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_arcTo(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::arcTo(qreal x1, qreal y1, qreal x2, qreal y2, qreal radius)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (argc >= 5) {
-        qreal c1x = argv[0].toNumber();
-        qreal c1y = argv[1].toNumber();
-        qreal c2x = argv[2].toNumber();
-        qreal c2y = argv[3].toNumber();
-        qreal radius = argv[4].toNumber();
-
-        if (!qt_is_finite(c1x) || !qt_is_finite(c1y) ||
-            !qt_is_finite(c2x) || !qt_is_finite(c2y)) {
-            RETURN_UNDEFINED();
-        }
-
-        if (qt_is_finite(radius) && radius < 0)
-            THROW_DOM(DOMEXCEPTION_INDEX_SIZE_ERR, "Incorrect argument radius");
-
-        r->d()->context()->buffer()->arcTo(c1x,
-                                           c1y,
-                                           c2x,
-                                           c2y,
-                                           radius);
-    }
-
-    RETURN_UNDEFINED();
+    if (radius < 0)
+        throwError(QJSValue::RangeError, u"arcTo(): Negative radius"_s);
+    else if (isFinite(x1, y1, x2, y2, radius))
+        m_buffer->arcTo(x1, y1, x2, y2, radius);
 }
 
 /*!
@@ -697,37 +499,13 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_arcTo(const QV4::Function
     \sa arcTo, {http://www.w3.org/TR/2dcontext/#dom-context-2d-arc}{W3C's 2D
     Context Standard for arc()}
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_arc(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::arc(qreal x, qreal y, qreal radius, qreal startAngle, qreal endAngle,
+                           bool anticlockwise)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (argc >= 5) {
-        qreal centerX = argv[0].toNumber();
-        qreal centerY = argv[1].toNumber();
-        qreal radius = argv[2].toNumber();
-        qreal a0 = argv[3].toNumber();
-        qreal a1 = argv[4].toNumber();
-        bool antiClockwise = (argc >= 6) ? argv[5].toBoolean() : false;
-
-        if (!qt_is_finite(centerX) || !qt_is_finite(centerY) ||
-            !qt_is_finite(a0) || !qt_is_finite(a1)) {
-            RETURN_UNDEFINED();
-        }
-
-        if (qt_is_finite(radius) && radius < 0)
-            THROW_DOM(DOMEXCEPTION_INDEX_SIZE_ERR, "Incorrect argument radius");
-
-        r->d()->context()->buffer()->arc(centerX,
-                                      centerY,
-                                      radius,
-                                      a0,
-                                      a1,
-                                      antiClockwise);
-    }
-
-    RETURN_UNDEFINED();
+    if (radius < 0)
+        throwError(QJSValue::RangeError, u"arc(): Negative radius"_s);
+    else if (isFinite(x, y, radius, startAngle, endAngle))
+        m_buffer->arc(x, y, radius, startAngle, endAngle, anticlockwise);
 }
 
 /*!
@@ -747,35 +525,10 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_arc(const QV4::FunctionOb
     \endcode
     \endtable
  */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_rect(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::rect(qreal x, qreal y, qreal width, qreal height)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (argc >= 4) {
-        qreal x = argv[0].toNumber();
-        qreal y = argv[1].toNumber();
-        qreal w = argv[2].toNumber();
-        qreal h = argv[3].toNumber();
-
-        if (!qt_is_finite(x) || !qt_is_finite(y) || !qt_is_finite(w) || !qt_is_finite(h))
-            RETURN_UNDEFINED();
-
-        r->d()->context()->buffer()->rect(x, y, w, h);
-    }
-
-    RETURN_UNDEFINED();
-}
-
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_roundedRect(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
-{
-    QV4::Scope scope(b);
-    Q_UNUSED(thisObject);
-
-    THROW_DOM(DOMEXCEPTION_NOT_SUPPORTED_ERR, "roundedRect(): Please use roundRect() instead.");
-
-    RETURN_UNDEFINED();
+    if (isFinite(x, y, width, height))
+        m_buffer->rect(x, y, width, height);
 }
 
 /*!
@@ -817,45 +570,20 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_roundedRect(const QV4::Fu
     \endcode
     \endtable
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_roundRect(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::roundRect(qreal x, qreal y, qreal width, qreal height, qreal radius)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
+    roundRect(x, y, width, height, radius, radius, radius, radius);
+}
 
-    if (argc >= 8) {
-        qreal x = argv[0].toNumber();
-        qreal y = argv[1].toNumber();
-        qreal w = argv[2].toNumber();
-        qreal h = argv[3].toNumber();
-        qreal rtl = argv[4].toNumber();
-        qreal rtr = argv[5].toNumber();
-        qreal rbr = argv[6].toNumber();
-        qreal rbl = argv[7].toNumber();
-
-        if (!qt_is_finite(x) || !qt_is_finite(y) || !qt_is_finite(w) || !qt_is_finite(h) ||
-            !qt_is_finite(rtl) || !qt_is_finite(rtr) || !qt_is_finite(rbr) || !qt_is_finite(rbl)) {
-            RETURN_UNDEFINED();
-        }
-
-        r->d()->context()->buffer()->roundRect(x, y, w, h,
-                                            rtl, rtr,
-                                            rbr, rbl);
-    } else if (argc >= 5) {
-        qreal x = argv[0].toNumber();
-        qreal y = argv[1].toNumber();
-        qreal w = argv[2].toNumber();
-        qreal h = argv[3].toNumber();
-        qreal rad = argv[4].toNumber();
-
-        if (!qt_is_finite(x) || !qt_is_finite(y) || !qt_is_finite(w) || !qt_is_finite(h) ||
-            !qt_is_finite(rad)) {
-            RETURN_UNDEFINED();
-        }
-        r->d()->context()->buffer()->roundRect(x, y, w, h, rad, rad, rad, rad);
+void QCanvas2DContext::roundRect(qreal x, qreal y, qreal width, qreal height,
+                                 qreal radiusTopLeft, qreal radiusTopRight,
+                                 qreal radiusBottomRight, qreal radiusBottomLeft)
+{
+    if (isFinite(x, y, width, height,
+                 radiusTopLeft, radiusTopRight, radiusBottomRight, radiusBottomLeft)) {
+        m_buffer->roundRect(x, y, width, height,
+                            radiusTopLeft, radiusTopRight, radiusBottomRight, radiusBottomLeft);
     }
-
-    RETURN_UNDEFINED();
 }
 
 /*!
@@ -874,27 +602,10 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_roundRect(const QV4::Func
     \endcode
     \endtable
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_ellipse(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::ellipse(qreal centerX, qreal centerY, qreal radiusX, qreal radiusY)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (argc >= 4) {
-        qreal cx = argv[0].toNumber();
-        qreal cy = argv[1].toNumber();
-        qreal rx = argv[2].toNumber();
-        qreal ry = argv[3].toNumber();
-
-        if (!qt_is_finite(cx) || !qt_is_finite(cy) ||
-            !qt_is_finite(rx) || !qt_is_finite(ry)) {
-            RETURN_UNDEFINED();
-        }
-
-        r->d()->context()->buffer()->ellipse(cx, cy, rx, ry);
-    }
-
-    RETURN_UNDEFINED();
+    if (isFinite(centerX, centerY, radiusX, radiusY))
+        m_buffer->ellipse(centerX, centerY, radiusX, radiusY);
 }
 
 /*!
@@ -916,25 +627,10 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_ellipse(const QV4::Functi
 
     \note This method matches to \l QtQuick::Context2D::ellipse()
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_ellipseRect(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::ellipseRect(qreal x, qreal y, qreal width, qreal height)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (argc >= 4) {
-        qreal x = argv[0].toNumber();
-        qreal y = argv[1].toNumber();
-        qreal w = argv[2].toNumber();
-        qreal h = argv[3].toNumber();
-
-        if (!qt_is_finite(x) || !qt_is_finite(y) || !qt_is_finite(w) || !qt_is_finite(h))
-            RETURN_UNDEFINED();
-
-        r->d()->context()->buffer()->ellipseRect(x, y, w, h);
-    }
-
-    RETURN_UNDEFINED();
+    if (isFinite(x, y, width, height))
+        m_buffer->ellipseRect(x, y, width, height);
 }
 
 /*!
@@ -956,24 +652,10 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_ellipseRect(const QV4::Fu
     \note Compared to \l arc(), this method does not add a straight line from
     the last point in the subpath to the start point of the circle.
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_circle(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::circle(qreal centerX, qreal centerY, qreal radius)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (argc >= 3) {
-        qreal cx = argv[0].toNumber();
-        qreal cy = argv[1].toNumber();
-        qreal rad = argv[2].toNumber();
-
-        if (!qt_is_finite(cx) || !qt_is_finite(cy) || !qt_is_finite(rad))
-            RETURN_UNDEFINED();
-
-        r->d()->context()->buffer()->circle(cx, cy, rad);
-    }
-
-    RETURN_UNDEFINED();
+    if (isFinite(centerX, centerY, radius))
+        m_buffer->circle(centerX, centerY, radius);
 }
 
 /*!
@@ -983,15 +665,9 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_circle(const QV4::Functio
     \c setPathWinding("counterclockwise")
     \sa beginHoleSubPath()
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_beginSolidSubPath(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+void QCanvas2DContext::beginSolidSubPath()
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    r->d()->context()->buffer()->beginSolidSubPath();
-
-    RETURN_UNDEFINED();
+    m_buffer->beginSolidSubPath();
 }
 
 /*!
@@ -1017,15 +693,9 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_beginSolidSubPath(const Q
 
     \sa beginSolidSubPath()
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_beginHoleSubPath(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+void QCanvas2DContext::beginHoleSubPath()
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    r->d()->context()->buffer()->beginHoleSubPath();
-
-    RETURN_UNDEFINED();
+    m_buffer->beginHoleSubPath();
 }
 
 /*!
@@ -1089,36 +759,15 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_beginHoleSubPath(const QV
 
     \note Perspective transforms are not supported for \a transform.
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_addPath(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::addPath(const QCanvasPath &path, const QTransform &transform)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
+    m_buffer->addPath(path, transform);
+}
 
-    if (argc >= 1) {
-        QV4::ScopedValue arg1(scope, argv[0]);
-        if (arg1->as<Object>()) {
-            QCanvasPath path = QV4::ExecutionEngine::toVariant(arg1, QMetaType::fromType<QCanvasPath>()).value<QCanvasPath>();
-            QTransform transform;
-            if (argc >= 3) {
-                int start = argv[1].toInteger();
-                int count = argv[2].toInteger();
-                if (argc >= 4) {
-                    QV4::ScopedValue arg4(scope, argv[3]);
-                    transform = QV4::ExecutionEngine::toVariant(arg4, QMetaType::fromType<QTransform>()).value<QTransform>();
-                }
-                r->d()->context()->buffer()->addPath(path, start, count, transform);
-            } else if (argc >= 2) {
-                QV4::ScopedValue arg2(scope, argv[1]);
-                transform = QV4::ExecutionEngine::toVariant(arg2, QMetaType::fromType<QTransform>()).value<QTransform>();
-                r->d()->context()->buffer()->addPath(path, transform);
-            } else {
-                r->d()->context()->buffer()->addPath(path, transform);
-            }
-        }
-    }
-
-    RETURN_UNDEFINED();
+void QCanvas2DContext::addPath(const QCanvasPath &path, int start, int count,
+                               const QTransform &transform)
+{
+    m_buffer->addPath(path, start, count, transform);
 }
 
 /*!
@@ -1148,29 +797,13 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_addPath(const QV4::Functi
 
     \sa beginHoleSubPath(), beginSolidSubPath()
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_setPathWinding(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::setPathWinding(const QString &winding)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (argc >= 1) {
-        QString windingString = argv[0].toQString();
-        QCanvasPainter::PathWinding winding;
-        if (windingString == QStringLiteral("clockwise") || windingString == QStringLiteral("ClockWise"))
-            winding = QCanvasPainter::PathWinding::ClockWise;
-        else if (windingString == QStringLiteral("counterclockwise") || windingString == QStringLiteral("CounterClockWise"))
-            winding = QCanvasPainter::PathWinding::CounterClockWise;
-        else
-            THROW_DOM(DOMEXCEPTION_NOT_SUPPORTED_ERR, "setPathWinding(): Incorrect arguments")
-
-        r->d()->context()->buffer()->setPathWinding(winding);
-    }
-
-    RETURN_UNDEFINED();
+    if (const auto value = enumValue(pathWindings, winding))
+        m_buffer->setPathWinding(*value);
+    else
+        throwError(QJSValue::TypeError, u"setPathWinding(): Unknown winding "_s + winding);
 }
-
-// ******************** End: Path methods. ********************
 
 /*!
     \qmlproperty Canvas2D Canvas2DContext::canvas
@@ -1178,16 +811,8 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_setPathWinding(const QV4:
 
      This property is read only.
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_get_canvas(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
-{
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
 
-    RETURN_RESULT(QV4::QObjectWrapper::wrap(scope.engine, r->d()->context()->canvas()));
-}
-
-// ***** state handling *****
+// ******************** State handling ********************
 
 /*!
     \qmlmethod void Canvas2DContext::restore()
@@ -1199,14 +824,9 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_get_canvas(const QV4::Fun
 
     \sa save()
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_restore(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+void QCanvas2DContext::restore()
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    r->d()->context()->popState();
-    RETURN_UNDEFINED();
+    popState();
 }
 
 /*!
@@ -1241,15 +861,12 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_restore(const QV4::Functi
 
     \sa save(), restore()
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_reset(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+void QCanvas2DContext::reset()
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    r->d()->context()->reset();
-
-    RETURN_UNDEFINED();
+    m_stateStack.clear();
+    m_stateStack.push(State());
+    popState();
+    m_buffer->reset();
 }
 
 /*!
@@ -1280,18 +897,84 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_reset(const QV4::Function
 
     \sa restore()
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_save(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+void QCanvas2DContext::save()
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    r->d()->context()->pushState();
-
-    RETURN_UNDEFINED();
+    m_stateStack.push(m_state);
+    m_buffer->save();
 }
 
-// ***** transformations *****
+void QCanvas2DContext::popState()
+{
+    if (m_stateStack.isEmpty())
+        return;
+
+    const State s = m_stateStack.pop();
+    QCanvas2DCommandBuffer *b = m_buffer;
+
+    if (s.globalAlpha != m_state.globalAlpha)
+        b->setGlobalAlpha(s.globalAlpha);
+    if (s.globalBrightness != m_state.globalBrightness)
+        b->setGlobalBrightness(s.globalBrightness);
+    if (s.globalContrast != m_state.globalContrast)
+        b->setGlobalContrast(s.globalContrast);
+    if (s.globalSaturation != m_state.globalSaturation)
+        b->setGlobalSaturation(s.globalSaturation);
+    if (s.globalCompositeOperation != m_state.globalCompositeOperation)
+        b->setGlobalCompositeOperation(s.globalCompositeOperation);
+
+    // The images of patterns and custom brush textures are resolved in the
+    // renderer, so such brushes compare equal here also with other images
+    auto styleChanged = [](const QCanvasBrush &newStyle, const QCanvasBrush &oldStyle) {
+        const auto type = newStyle.type();
+        if (type == QCanvasBrush::BrushType::Invalid)
+            return false;
+        return newStyle != oldStyle || type == QCanvasBrush::BrushType::Custom
+                || type == QCanvasBrush::BrushType::ImagePattern;
+    };
+    if (styleChanged(s.fillStyle, m_state.fillStyle))
+        b->setFillStyle(s.fillStyle);
+    if (styleChanged(s.strokeStyle, m_state.strokeStyle))
+        b->setStrokeStyle(s.strokeStyle);
+    // The color is invalid when a brush is in use
+    if (s.fillColor.isValid() && s.fillColor != m_state.fillColor)
+        b->setFillColor(s.fillColor);
+    if (s.strokeColor.isValid() && s.strokeColor != m_state.strokeColor)
+        b->setStrokeColor(s.strokeColor);
+
+    if (s.lineWidth != m_state.lineWidth)
+        b->setLineWidth(s.lineWidth);
+    if (s.antialias != m_state.antialias)
+        b->setAntialias(s.antialias);
+    if (s.textAntialias != m_state.textAntialias)
+        b->setTextAntialias(s.textAntialias);
+    if (s.textLineHeight != m_state.textLineHeight)
+        b->setTextLineHeight(s.textLineHeight);
+    if (s.textBaseline != m_state.textBaseline)
+        b->setTextBaseline(s.textBaseline);
+    if (s.textWrapMode != m_state.textWrapMode)
+        b->setTextWrapMode(s.textWrapMode);
+    if (s.textDirection != m_state.textDirection)
+        b->setTextDirection(s.textDirection);
+    if (s.lineCap != m_state.lineCap)
+        b->setLineCap(s.lineCap);
+    if (s.lineJoin != m_state.lineJoin)
+        b->setLineJoin(s.lineJoin);
+    if (s.highQualityStroking != m_state.highQualityStroking)
+        b->setHighQualityStroking(s.highQualityStroking);
+    if (s.windingEnforce != m_state.windingEnforce)
+        b->setWindingEnforce(s.windingEnforce);
+    if (s.miterLimit != m_state.miterLimit)
+        b->setMiterLimit(s.miterLimit);
+    if (s.lineDash != m_state.lineDash)
+        b->setLineDash(s.lineDash);
+    if (s.lineDashOffset != m_state.lineDashOffset)
+        b->setLineDashOffset(s.lineDashOffset);
+
+    m_state = s;
+    b->restore();
+}
+
+// ******************** Transformations ********************
 
 /*!
     \qmlmethod void Canvas2DContext::rotate(real angle)
@@ -1316,15 +999,12 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_save(const QV4::FunctionO
     \endcode
     \endtable
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_rotate(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::rotate(qreal angle)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (argc >= 1)
-        r->d()->context()->rotate(argv[0].toNumber());
-    RETURN_UNDEFINED();
+    if (!isFinite(angle))
+        return;
+    m_state.transform.rotateRadians(angle);
+    m_buffer->rotate(angle);
 }
 
 /*!
@@ -1363,20 +1043,13 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_rotate(const QV4::Functio
     ctx.scale(2.0, 0.5);
     \endcode
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_scale(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::scale(qreal sx, qreal sy)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (argc >= 2)
-        r->d()->context()->scale(argv[0].toNumber(), argv[1].toNumber());
-    else if (argc == 1)
-        r->d()->context()->scale(argv[0].toNumber(), argv[0].toNumber());
-
-    RETURN_UNDEFINED();
+    if (!isFinite(sx, sy))
+        return;
+    m_state.transform.scale(sx, sy);
+    m_buffer->scale(sx, sy);
 }
-
 
 /*!
     \qmlmethod void Canvas2DContext::skew(real angleX, real angleY)
@@ -1401,20 +1074,13 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_scale(const QV4::Function
     \endcode
     \endtable
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_shear(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::skew(qreal angleX, qreal angleY)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (argc >= 1) {
-        qreal h = argv[0].toNumber();
-        qreal v = argc >= 2 ? argv[1].toNumber() : 0;
-        r->d()->context()->shear(h, v);
-    }
-    RETURN_UNDEFINED();
+    if (!isFinite(angleX, angleY))
+        return;
+    m_state.transform.shear(angleX, angleY);
+    m_buffer->shear(angleX, angleY);
 }
-
 
 /*!
     \qmlmethod void Canvas2DContext::translate(real x, real y)
@@ -1437,15 +1103,12 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_shear(const QV4::Function
     \endcode
     \endtable
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_translate(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::translate(qreal x, qreal y)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (argc >= 2)
-        r->d()->context()->translate(argv[0].toNumber(), argv[1].toNumber());
-    RETURN_UNDEFINED();
+    if (!isFinite(x, y))
+        return;
+    m_state.transform.translate(x, y);
+    m_buffer->translate(x, y);
 }
 
 /*!
@@ -1474,6 +1137,7 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_translate(const QV4::Func
     \note Perspective transforms are not supported. Only the affine part of
     \a transform is used.
 */
+
 /*!
     \qmlmethod void Canvas2DContext::transform(real a, real b, real c, real d, real e, real f)
 
@@ -1486,28 +1150,17 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_translate(const QV4::Func
 
     \sa setTransform()
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_transform(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::transform(const QTransform &transform)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (argc >= 6) {
-        r->d()->context()->transform( argv[0].toNumber()
-                                     , argv[1].toNumber()
-                                     , argv[2].toNumber()
-                                     , argv[3].toNumber()
-                                     , argv[4].toNumber()
-                                     , argv[5].toNumber());
-    } else if (argc >= 1) {
-        QV4::ScopedValue value(scope, argv[0]);
-        if (value->as<Object>()) {
-            QTransform t = QV4::ExecutionEngine::toVariant(value, QMetaType::fromType<QTransform>()).value<QTransform>();
-            r->d()->context()->transform(t.m11(), t.m12(), t.m21(), t.m22(), t.m31(), t.m32());
-        }
+    if (const auto t = toAffine(transform)) {
+        m_state.transform = *t * m_state.transform;
+        m_buffer->transform(*t);
     }
+}
 
-    RETURN_UNDEFINED();
+void QCanvas2DContext::transform(qreal a, qreal b, qreal c, qreal d, qreal e, qreal f)
+{
+    transform(QTransform(a, b, c, d, e, f));
 }
 
 /*!
@@ -1541,6 +1194,7 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_transform(const QV4::Func
 
     \sa getTransform()
 */
+
 /*!
     \qmlmethod void Canvas2DContext::setTransform(real a, real b, real c, real d, real e, real f)
 
@@ -1568,29 +1222,17 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_transform(const QV4::Func
 
     \sa transform()
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_setTransform(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::setTransform(const QTransform &transform)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-
-    if (argc >= 6) {
-        r->d()->context()->setTransform( argv[0].toNumber()
-                                        , argv[1].toNumber()
-                                        , argv[2].toNumber()
-                                        , argv[3].toNumber()
-                                        , argv[4].toNumber()
-                                        , argv[5].toNumber());
-    } else if (argc >= 1) {
-        QV4::ScopedValue value(scope, argv[0]);
-        if (value->as<Object>()) {
-            QTransform t = QV4::ExecutionEngine::toVariant(value, QMetaType::fromType<QTransform>()).value<QTransform>();
-            r->d()->context()->setTransform(t.m11(), t.m12(), t.m21(), t.m22(), t.m31(), t.m32());
-        }
+    if (const auto t = toAffine(transform)) {
+        m_state.transform = *t;
+        m_buffer->setTransform(*t);
     }
+}
 
-    RETURN_UNDEFINED();
+void QCanvas2DContext::setTransform(qreal a, qreal b, qreal c, qreal d, qreal e, qreal f)
+{
+    setTransform(QTransform(a, b, c, d, e, f));
 }
 
 /*!
@@ -1600,14 +1242,6 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_setTransform(const QV4::F
 
     \sa setTransform()
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_getTransform(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
-{
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    RETURN_RESULT(scope.engine->fromVariant(r->d()->context()->state.transform));
-}
 
 /*!
     \qmlmethod void Canvas2DContext::resetTransform()
@@ -1617,18 +1251,8 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_getTransform(const QV4::F
 
     \sa transform(), setTransform(), reset()
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_resetTransform(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
-{
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
 
-    r->d()->context()->setTransform(1, 0, 0, 1, 0, 0);
-
-    RETURN_UNDEFINED();
-}
-
-// ***** compositing and color effects *****
+// ******************** Compositing and color effects ********************
 
 /*!
     \qmlproperty real Canvas2DContext::globalAlpha
@@ -1655,32 +1279,10 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_resetTransform(const QV4:
     \endcode
     \endtable
 */
-QV4::ReturnedValue QCanvasJSContext2D::method_get_globalAlpha(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+void QCanvas2DContext::setGlobalAlpha(qreal alpha)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    RETURN_RESULT(QV4::Encode(r->d()->context()->state.globalAlpha));
-}
-
-QV4::ReturnedValue QCanvasJSContext2D::method_set_globalAlpha(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
-{
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    double globalAlpha = argc ? argv[0].toNumber() : qt_qnan();
-
-
-    if (!qt_is_finite(globalAlpha))
-        RETURN_UNDEFINED();
-
-    if (globalAlpha >= 0.0 && globalAlpha <= 1.0 && r->d()->context()->state.globalAlpha != globalAlpha) {
-        r->d()->context()->state.globalAlpha = globalAlpha;
-        r->d()->context()->buffer()->setGlobalAlpha(globalAlpha);
-    }
-    RETURN_UNDEFINED();
+    if (alpha >= 0 && alpha <= 1 && update(m_state.globalAlpha, alpha))
+        m_buffer->setGlobalAlpha(alpha);
 }
 
 /*!
@@ -1708,32 +1310,10 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_globalAlpha(const QV4::Functio
     \endcode
     \endtable
 */
-QV4::ReturnedValue QCanvasJSContext2D::method_get_globalBrightness(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+void QCanvas2DContext::setGlobalBrightness(qreal brightness)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    RETURN_RESULT(QV4::Encode(r->d()->context()->state.globalBrightness));
-}
-
-QV4::ReturnedValue QCanvasJSContext2D::method_set_globalBrightness(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
-{
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    double globalBrightness = argc ? argv[0].toNumber() : qt_qnan();
-
-
-    if (!qt_is_finite(globalBrightness))
-        RETURN_UNDEFINED();
-
-    if (globalBrightness >= 0.0 && r->d()->context()->state.globalBrightness != globalBrightness) {
-        r->d()->context()->state.globalBrightness = globalBrightness;
-        r->d()->context()->buffer()->setGlobalBrightness(globalBrightness);
-    }
-    RETURN_UNDEFINED();
+    if (brightness >= 0 && isFinite(brightness) && update(m_state.globalBrightness, brightness))
+        m_buffer->setGlobalBrightness(brightness);
 }
 
 /*!
@@ -1761,32 +1341,10 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_globalBrightness(const QV4::Fu
     \endcode
     \endtable
 */
-QV4::ReturnedValue QCanvasJSContext2D::method_get_globalContrast(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+void QCanvas2DContext::setGlobalContrast(qreal contrast)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    RETURN_RESULT(QV4::Encode(r->d()->context()->state.globalContrast));
-}
-
-QV4::ReturnedValue QCanvasJSContext2D::method_set_globalContrast(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
-{
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    double globalContrast = argc ? argv[0].toNumber() : qt_qnan();
-
-
-    if (!qt_is_finite(globalContrast))
-        RETURN_UNDEFINED();
-
-    if (globalContrast >= 0.0 && r->d()->context()->state.globalContrast != globalContrast) {
-        r->d()->context()->state.globalContrast = globalContrast;
-        r->d()->context()->buffer()->setGlobalContrast(globalContrast);
-    }
-    RETURN_UNDEFINED();
+    if (contrast >= 0 && isFinite(contrast) && update(m_state.globalContrast, contrast))
+        m_buffer->setGlobalContrast(contrast);
 }
 
 /*!
@@ -1814,32 +1372,10 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_globalContrast(const QV4::Func
     \endcode
     \endtable
 */
-QV4::ReturnedValue QCanvasJSContext2D::method_get_globalSaturation(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+void QCanvas2DContext::setGlobalSaturation(qreal saturation)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    RETURN_RESULT(QV4::Encode(r->d()->context()->state.globalSaturation));
-}
-
-QV4::ReturnedValue QCanvasJSContext2D::method_set_globalSaturation(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
-{
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    double globalSaturation = argc ? argv[0].toNumber() : qt_qnan();
-
-
-    if (!qt_is_finite(globalSaturation))
-        RETURN_UNDEFINED();
-
-    if (globalSaturation >= 0.0 && r->d()->context()->state.globalSaturation != globalSaturation) {
-        r->d()->context()->state.globalSaturation = globalSaturation;
-        r->d()->context()->buffer()->setGlobalSaturation(globalSaturation);
-    }
-    RETURN_UNDEFINED();
+    if (saturation >= 0 && isFinite(saturation) && update(m_state.globalSaturation, saturation))
+        m_buffer->setGlobalSaturation(saturation);
 }
 
 /*!
@@ -1887,38 +1423,19 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_globalSaturation(const QV4::Fu
     \endcode
     \endtable
 */
-QV4::ReturnedValue QCanvasJSContext2D::method_get_globalCompositeOperation(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+QString QCanvas2DContext::globalCompositeOperation() const
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    RETURN_RESULT(scope.engine->newString(qcanvas_composite_mode_to_string(r->d()->context()->state.globalCompositeOperation)));
+    return enumName(compositeOperations, m_state.globalCompositeOperation);
 }
 
-QV4::ReturnedValue QCanvasJSContext2D::method_set_globalCompositeOperation(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::setGlobalCompositeOperation(const QString &operation)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (!argc)
-        THROW_TYPE_ERROR();
-
-    QString mode = argv[0].toQString();
-    QCanvasPainter::CompositeOperation cm = qcanvas_composite_mode_from_string(mode);
-    if (cm == QCanvasPainter::CompositeOperation::SourceOver && mode != QStringLiteral("source-over"))
-        RETURN_UNDEFINED();
-
-    if (cm != r->d()->context()->state.globalCompositeOperation) {
-        r->d()->context()->state.globalCompositeOperation = cm;
-        r->d()->context()->buffer()->setGlobalCompositeOperation(cm);
-    }
-
-    RETURN_UNDEFINED();
+    const auto value = enumValue(compositeOperations, operation);
+    if (value && update(m_state.globalCompositeOperation, *value))
+        m_buffer->setGlobalCompositeOperation(*value);
 }
 
-// ***** colors and styles *****
+// ******************** Colors and styles ********************
 
 /*!
     \qmlproperty variant Canvas2DContext::fillStyle
@@ -1978,78 +1495,28 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_globalCompositeOperation(const
     \sa createCustomBrush()
     \sa strokeStyle
  */
-QV4::ReturnedValue QCanvasJSContext2D::method_get_fillStyle(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+QVariant QCanvas2DContext::fillStyle() const
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
+    return styleValue(m_state.fillColor, m_state.fillStyleValue);
+}
 
-    const QColor color = r->d()->context()->state.fillColor.toRgb();
+void QCanvas2DContext::setFillStyle(const QVariant &style)
+{
+    QColor color;
+    QCanvasBrush brush;
+    if (!toStyle(style, &color, &brush))
+        return;
     if (color.isValid()) {
-        // Return #RRGGBB with full alpha, #AARRGGBB otherwise.
-        if (color.alpha() == 255)
-            RETURN_RESULT(scope.engine->newString(color.name(QColor::HexRgb)));
-        RETURN_RESULT(scope.engine->newString(color.name(QColor::HexArgb)));
+        if (update(m_state.fillColor, color))
+            m_buffer->setFillColor(color);
+        m_state.fillStyleValue.clear();
+    } else {
+        // Brushes are always set, as their images can change
+        m_state.fillColor = QColor();
+        m_buffer->setFillStyle(brush);
+        m_state.fillStyleValue = style;
     }
-    RETURN_RESULT(r->d()->context()->state.fillStyleValue.value());
-}
-
-static QCanvasBrush toBrush(const QV4::ScopedValue &value)
-{
-    QVariant var = QV4::ExecutionEngine::toVariant(value, QMetaType::fromType<QCanvasBrush>());
-    if (var.canConvert<QCanvasLinearGradient>())
-        return var.value<QCanvasLinearGradient>();
-    else if (var.canConvert<QCanvasRadialGradient>())
-        return var.value<QCanvasRadialGradient>();
-    else if (var.canConvert<QCanvasConicalGradient>())
-        return var.value<QCanvasConicalGradient>();
-    else if (var.canConvert<QCanvasBoxGradient>())
-        return var.value<QCanvasBoxGradient>();
-    else if (var.canConvert<QCanvasBoxShadow>())
-        return var.value<QCanvasBoxShadow>();
-    else if (var.canConvert<QCanvasCustomBrush>())
-        return var.value<QCanvasCustomBrush>();
-    else if (var.canConvert<QCanvasGridPattern>())
-        return var.value<QCanvasGridPattern>();
-    else if (var.canConvert<QCanvasImagePattern>())
-        return var.value<QCanvasImagePattern>();
-    return var.value<QCanvasBrush>();
-}
-
-QV4::ReturnedValue QCanvasJSContext2D::method_set_fillStyle(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
-{
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    QV4::ScopedValue value(scope, argc ? argv[0] : QV4::Value::undefinedValue());
-
-    if (value->as<Object>()) {
-        QColor color = QV4::ExecutionEngine::toVariant(value, QMetaType::fromType<QColor>()).value<QColor>();
-        if (color.isValid()) {
-            r->d()->context()->state.fillColor = color;
-            r->d()->context()->state.fillStyle = QCanvasBrush();
-            r->d()->context()->buffer()->setFillColor(color);
-            r->d()->context()->state.fillStyleValue.set(scope.engine, value);
-        } else {
-            QCanvasBrush g = toBrush(value);
-            if (g.type() == QCanvasBrush::BrushType::Invalid)
-                RETURN_UNDEFINED();
-            r->d()->context()->state.fillStyle = g;
-            r->d()->context()->state.fillColor = QColor();
-            r->d()->context()->buffer()->setFillStyle(g);
-            r->d()->context()->state.fillStyleValue.set(scope.engine, value);
-        }
-    } else if (value->isString()) {
-        QColor color = QColor::fromString(value->toQString());
-        if (color.isValid()) {
-            r->d()->context()->state.fillColor = color;
-            r->d()->context()->state.fillStyle = QCanvasBrush();
-            r->d()->context()->buffer()->setFillColor(color);
-            r->d()->context()->state.fillStyleValue.set(scope.engine, value);
-        }
-    }
-    RETURN_UNDEFINED();
+    m_state.fillStyle = brush;
 }
 
 /*!
@@ -2102,36 +1569,16 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_fillStyle(const QV4::FunctionO
 
     \sa fill()
 */
-QV4::ReturnedValue QCanvasJSContext2D::method_get_fillRule(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+QString QCanvas2DContext::fillRule() const
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (r->d()->context()->state.fillRule == QCanvasPainter::FillRule::EvenOdd)
-        RETURN_RESULT(scope.engine->newString(QStringLiteral("evenodd")));
-
-    RETURN_RESULT(scope.engine->newString(QStringLiteral("nonzero")));
+    return enumName(fillRules, m_state.fillRule);
 }
 
-QV4::ReturnedValue QCanvasJSContext2D::method_set_fillRule(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::setFillRule(const QString &rule)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    QV4::ScopedValue value(scope, argc ? argv[0] : QV4::Value::undefinedValue());
-    if (value->isString()) {
-        QString mode = value->toQString();
-        if (mode == QStringLiteral("nonzero") || mode == QStringLiteral("WindingFill"))
-            r->d()->context()->state.fillRule = QCanvasPainter::FillRule::NonZero;
-        else if (mode == QStringLiteral("evenodd") || mode == QStringLiteral("OddEvenFill"))
-            r->d()->context()->state.fillRule = QCanvasPainter::FillRule::EvenOdd;
-        else
-            THROW_DOM(DOMEXCEPTION_NOT_SUPPORTED_ERR, "fillRule: Incorrect arguments")
-    }
-    r->d()->context()->buffer()->setFillRule(r->d()->context()->state.fillRule);
-    RETURN_UNDEFINED();
+    const auto value = enumValue(fillRules, rule);
+    if (value && update(m_state.fillRule, *value))
+        m_buffer->setFillRule(*value);
 }
 
 /*!
@@ -2182,56 +1629,27 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_fillRule(const QV4::FunctionOb
      \sa createCustomBrush()
      \sa fillStyle
  */
-QV4::ReturnedValue QCanvasJSContext2D::method_get_strokeStyle(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+QVariant QCanvas2DContext::strokeStyle() const
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    const QColor color = r->d()->context()->state.strokeColor.toRgb();
-    if (color.isValid()) {
-        // Return #RRGGBB with full alpha, #AARRGGBB otherwise.
-        if (color.alpha() == 255)
-            RETURN_RESULT(scope.engine->newString(color.name(QColor::HexRgb)));
-        RETURN_RESULT(scope.engine->newString(color.name(QColor::HexArgb)));
-    }
-    RETURN_RESULT(r->d()->context()->state.strokeStyleValue.value());
+    return styleValue(m_state.strokeColor, m_state.strokeStyleValue);
 }
 
-QV4::ReturnedValue QCanvasJSContext2D::method_set_strokeStyle(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::setStrokeStyle(const QVariant &style)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    QV4::ScopedValue value(scope, argc ? argv[0] : QV4::Value::undefinedValue());
-
-    if (value->as<Object>()) {
-        QColor color = QV4::ExecutionEngine::toVariant(value, QMetaType::fromType<QColor>()).value<QColor>();
-        if (color.isValid()) {
-            r->d()->context()->state.strokeColor = color;
-            r->d()->context()->state.strokeStyle = QCanvasBrush();
-            r->d()->context()->buffer()->setStrokeColor(color);
-            r->d()->context()->state.strokeStyleValue.set(scope.engine, value);
-        } else {
-            QCanvasBrush g = toBrush(value);
-            if (g.type() == QCanvasBrush::BrushType::Invalid)
-                RETURN_UNDEFINED();
-            r->d()->context()->state.strokeStyle = g;
-            r->d()->context()->state.strokeColor = QColor();
-            r->d()->context()->buffer()->setStrokeStyle(g);
-            r->d()->context()->state.strokeStyleValue.set(scope.engine, value);
-        }
-    } else if (value->isString()) {
-        QColor color = QColor::fromString(value->toQString());
-        if (color.isValid()) {
-            r->d()->context()->state.strokeColor = color;
-            r->d()->context()->state.strokeStyle = QCanvasBrush();
-            r->d()->context()->buffer()->setStrokeColor(color);
-            r->d()->context()->state.strokeStyleValue.set(scope.engine, value);
-        }
+    QColor color;
+    QCanvasBrush brush;
+    if (!toStyle(style, &color, &brush))
+        return;
+    if (color.isValid()) {
+        if (update(m_state.strokeColor, color))
+            m_buffer->setStrokeColor(color);
+        m_state.strokeStyleValue.clear();
+    } else {
+        m_state.strokeColor = QColor();
+        m_buffer->setStrokeStyle(brush);
+        m_state.strokeStyleValue = style;
     }
-    RETURN_UNDEFINED();
+    m_state.strokeStyle = brush;
 }
 
 /*!
@@ -2263,30 +1681,10 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_strokeStyle(const QV4::Functio
     \sa fillStyle
     \sa strokeStyle
   */
-
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createLinearGradient(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+QCanvasLinearGradient QCanvas2DContext::createLinearGradient(qreal x0, qreal y0,
+                                                             qreal x1, qreal y1) const
 {
-    QV4::Scope scope(b);
-    Q_UNUSED(thisObject);
-
-    if (argc >= 4) {
-        qreal x0 = argv[0].toNumber();
-        qreal y0 = argv[1].toNumber();
-        qreal x1 = argv[2].toNumber();
-        qreal y1 = argv[3].toNumber();
-
-        if (!qt_is_finite(x0)
-            || !qt_is_finite(y0)
-            || !qt_is_finite(x1)
-            || !qt_is_finite(y1)) {
-            THROW_DOM(DOMEXCEPTION_NOT_SUPPORTED_ERR, "createLinearGradient(): Incorrect arguments")
-        }
-
-        QCanvasLinearGradient lg(x0, y0, x1, y1);
-        RETURN_RESULT(scope.engine->fromVariant(QVariant::fromValue(lg)));
-    }
-
-    RETURN_UNDEFINED();
+    return QCanvasLinearGradient(x0, y0, x1, y1);
 }
 
 /*!
@@ -2335,56 +1733,16 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createLinearGradient(cons
     \sa fillStyle
     \sa strokeStyle
   */
-
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createRadialGradient(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+QCanvasRadialGradient QCanvas2DContext::createRadialGradient(qreal x, qreal y,
+                                                             qreal r0, qreal r1) const
 {
-    QV4::Scope scope(b);
-    Q_UNUSED(thisObject);
+    return QCanvasRadialGradient(x, y, r0, r1);
+}
 
-    if (argc >= 4) {
-        qreal icx, icy, iRad, ocx, ocy, oRad;
-        icx = argv[0].toNumber();
-        icy = argv[1].toNumber();
-        const bool extended = (argc >= 6);
-
-        if (extended) {
-            // With 6 parameters, order is: (icx, icy, iRad, ocx, ocy, oRad).
-            iRad = argv[2].toNumber();
-            ocx = argv[3].toNumber();
-            ocy = argv[4].toNumber();
-            // With 6 parameters (2d context API),
-            // 3th is the inner radius and 6th is the outer radius.
-            oRad = argv[5].toNumber();
-        } else {
-            // With 4 parameters, order is: (cx, cy, iRad, oRad).
-            iRad = argv[2].toNumber();
-            oRad = argv[3].toNumber();
-            // Inner and outer centers are the same.
-            ocx = icx;
-            ocy = icy;
-        }
-
-        if (!qt_is_finite(icx)
-            || !qt_is_finite(icy)
-            || !qt_is_finite(iRad)
-            || !qt_is_finite(ocx)
-            || !qt_is_finite(ocy)
-            || !qt_is_finite(oRad)) {
-            THROW_DOM(DOMEXCEPTION_NOT_SUPPORTED_ERR, "createRadialGradient(): Incorrect arguments")
-        }
-
-        if (iRad < 0 || oRad < 0)
-            THROW_DOM(DOMEXCEPTION_INDEX_SIZE_ERR, "createRadialGradient(): Incorrect arguments")
-
-        QCanvasRadialGradient rg;
-        if (extended)
-            rg = QCanvasRadialGradient(icx, icy, iRad, ocx, ocy, oRad);
-        else
-            rg = QCanvasRadialGradient(icx, icy, iRad, oRad);
-        RETURN_RESULT(scope.engine->fromVariant(QVariant::fromValue(rg)));
-    }
-
-    RETURN_UNDEFINED();
+QCanvasRadialGradient QCanvas2DContext::createRadialGradient(qreal x0, qreal y0, qreal r0,
+                                                             qreal x1, qreal y1, qreal r1) const
+{
+    return QCanvasRadialGradient(x0, y0, r0, x1, y1, r1);
 }
 
 /*!
@@ -2417,40 +1775,10 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createRadialGradient(cons
     \sa fillStyle
     \sa strokeStyle
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createConicalGradient(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+QCanvasConicalGradient QCanvas2DContext::createConicalGradient(qreal x, qreal y,
+                                                               qreal angle) const
 {
-    QV4::Scope scope(b);
-    Q_UNUSED(thisObject);
-
-    if (argc >= 3) {
-        qreal x = argv[0].toNumber();
-        qreal y = argv[1].toNumber();
-        qreal angle = argv[2].toNumber();
-        if (!qt_is_finite(x) || !qt_is_finite(y)) {
-            THROW_DOM(DOMEXCEPTION_NOT_SUPPORTED_ERR, "createConicalGradient(): Incorrect arguments");
-        }
-
-        if (!qt_is_finite(angle)) {
-            THROW_DOM(DOMEXCEPTION_INDEX_SIZE_ERR, "createConicalGradient(): Incorrect arguments");
-        }
-
-        QCanvasConicalGradient cg(x, y, angle);
-        RETURN_RESULT(scope.engine->fromVariant(QVariant::fromValue(cg)));
-    }
-
-    RETURN_UNDEFINED();
-}
-
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createConicGradient(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
-{
-    QV4::Scope scope(b);
-    Q_UNUSED(thisObject);
-    Q_UNUSED(argv);
-    Q_UNUSED(argc);
-
-    THROW_DOM(DOMEXCEPTION_NOT_SUPPORTED_ERR, "createConicGradient(): Please use createConicalGradient(x, y, angle) instead.");
-
-    RETURN_UNDEFINED();
+    return QCanvasConicalGradient(x, y, angle);
 }
 
 /*!
@@ -2478,38 +1806,13 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createConicGradient(const
     \sa fillStyle
     \sa strokeStyle
   */
-
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createBoxGradient(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+QCanvasBoxGradient QCanvas2DContext::createBoxGradient(qreal x, qreal y, qreal width, qreal height,
+                                                       qreal feather, qreal radius) const
 {
-    QV4::Scope scope(b);
-    Q_UNUSED(thisObject);
-
-    if (argc >= 5) {
-        qreal x = argv[0].toNumber();
-        qreal y = argv[1].toNumber();
-        qreal w = argv[2].toNumber();
-        qreal h = argv[3].toNumber();
-        qreal feather = argv[4].toNumber();
-        qreal radius = 0;
-        if (argc >= 6)
-            radius = argv[5].toNumber();
-
-        if (!qt_is_finite(x)
-            || !qt_is_finite(y)
-            || !qt_is_finite(w)
-            || !qt_is_finite(h)
-            || !qt_is_finite(feather)
-            || !qt_is_finite(radius)) {
-            THROW_DOM(DOMEXCEPTION_NOT_SUPPORTED_ERR, "createBoxGradient(): Incorrect arguments")
-        }
-
-        QCanvasBoxGradient bg(x, y, w, h);
-        bg.setFeather(feather);
-        bg.setRadius(radius);
-        RETURN_RESULT(scope.engine->fromVariant(QVariant::fromValue(bg)));
-    }
-
-    RETURN_UNDEFINED();
+    QCanvasBoxGradient gradient(x, y, width, height);
+    gradient.setFeather(feather);
+    gradient.setRadius(radius);
+    return gradient;
 }
 
 /*!
@@ -2565,75 +1868,28 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createBoxGradient(const Q
 
     \sa drawBoxShadow()
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createBoxShadow(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+QCanvasBoxShadow QCanvas2DContext::createBoxShadow(qreal x, qreal y, qreal width, qreal height,
+                                                   qreal blur, QColor color, qreal radius) const
 {
-    QV4::Scope scope(b);
-    Q_UNUSED(thisObject);
+    QCanvasBoxShadow shadow(x, y, width, height);
+    shadow.setBlur(blur);
+    shadow.setColor(color);
+    shadow.setRadius(radius);
+    return shadow;
+}
 
-    if (argc >= 4) {
-        qreal x = argv[0].toNumber();
-        qreal y = argv[1].toNumber();
-        qreal w = argv[2].toNumber();
-        qreal h = argv[3].toNumber();
-        qreal blur = 0;
-        if (argc >= 5)
-            blur = argv[4].toNumber();
-
-        QColor color = QColorConstants::Black;
-        if (argc >= 6) {
-            if (argv[5].as<Object>()) {
-                color = QV4::ExecutionEngine::toVariant(
-                                argv[5], QMetaType::fromType<QColor>()).value<QColor>();
-            } else {
-                color = QColor::fromString(argv[5].toQString());
-            }
-        }
-
-        // Default value of separate corner radius
-        // is -1, so combined radius gets used.
-        qreal radiusTL = -1;
-        qreal radiusTR = -1;
-        qreal radiusBR = -1;
-        qreal radiusBL = -1;
-        if (argc == 7) {
-            // Single radius for all corners
-            radiusTL = argv[6].toNumber();
-            radiusTR = radiusTL;
-            radiusBR = radiusTL;
-            radiusBL = radiusTL;
-        } else if (argc >= 8) {
-            // Separate radius values
-            radiusTL = argv[6].toNumber();
-            radiusTR = argv[7].toNumber();
-            if (argc >= 9)
-                radiusBR = argv[8].toNumber();
-            if (argc >= 10)
-                radiusBL = argv[9].toNumber();
-        }
-
-        if (!qt_is_finite(x)
-            || !qt_is_finite(y)
-            || !qt_is_finite(w)
-            || !qt_is_finite(h)
-            || !qt_is_finite(blur)
-            || !qt_is_finite(radiusTL)
-            || !qt_is_finite(radiusTR)
-            || !qt_is_finite(radiusBR)
-            || !qt_is_finite(radiusBL)) {
-            THROW_DOM(DOMEXCEPTION_NOT_SUPPORTED_ERR, "createBoxShadow(): Incorrect arguments")
-        }
-
-        QCanvasBoxShadow b(x, y, w, h);
-        b.setBlur(blur);
-        b.setColor(color);
-        b.setTopLeftRadius(radiusTL);
-        b.setTopRightRadius(radiusTR);
-        b.setBottomRightRadius(radiusBR);
-        b.setBottomLeftRadius(radiusBL);
-        RETURN_RESULT(scope.engine->fromVariant(QVariant::fromValue(b)));
-    }
-
-    RETURN_UNDEFINED();
+QCanvasBoxShadow QCanvas2DContext::createBoxShadow(qreal x, qreal y, qreal width, qreal height,
+                                                   qreal blur, QColor color,
+                                                   qreal radiusTopLeft, qreal radiusTopRight,
+                                                   qreal radiusBottomRight,
+                                                   qreal radiusBottomLeft) const
+{
+    QCanvasBoxShadow shadow = createBoxShadow(x, y, width, height, blur, color);
+    shadow.setTopLeftRadius(radiusTopLeft);
+    shadow.setTopRightRadius(radiusTopRight);
+    shadow.setBottomRightRadius(radiusBottomRight);
+    shadow.setBottomLeftRadius(radiusBottomLeft);
+    return shadow;
 }
 
 /*!
@@ -2657,60 +1913,18 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createBoxShadow(const QV4
     \endcode
     \endtable
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createGridPattern(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+QCanvasGridPattern QCanvas2DContext::createGridPattern(qreal x, qreal y, qreal width, qreal height,
+                                                       QColor lineColor, QColor backgroundColor,
+                                                       qreal lineWidth, qreal feather,
+                                                       qreal angle) const
 {
-    QV4::Scope scope(b);
-    Q_UNUSED(thisObject);
-
-    if (argc >= 4) {
-        qreal x = argv[0].toNumber();
-        qreal y = argv[1].toNumber();
-        qreal w = argv[2].toNumber();
-        qreal h = argv[3].toNumber();
-
-        QColor lineColor = QColorConstants::White;
-        QColor backgroundColor = QColorConstants::Black;
-        if (argc >= 5) {
-            if (argv[4].as<Object>()) {
-                lineColor = QV4::ExecutionEngine::toVariant(
-                                argv[4], QMetaType::fromType<QColor>()).value<QColor>();
-            } else {
-                lineColor = QColor::fromString(argv[4].toQString());
-            }
-        }
-        if (argc >= 6) {
-            if (argv[5].as<Object>()) {
-                backgroundColor = QV4::ExecutionEngine::toVariant(
-                                    argv[5], QMetaType::fromType<QColor>()).value<QColor>();
-            } else {
-                backgroundColor = QColor::fromString(argv[5].toQString());
-            }
-        }
-
-        qreal lineWidth = (argc >= 7) ? argv[6].toNumber() : 1;
-        qreal feather = (argc >= 8) ? argv[7].toNumber() : 1;
-        qreal angle = (argc >= 9) ? argv[8].toNumber() : 0;
-
-        if (!qt_is_finite(x)
-            || !qt_is_finite(y)
-            || !qt_is_finite(w)
-            || !qt_is_finite(h)
-            || !qt_is_finite(lineWidth)
-            || !qt_is_finite(feather)
-            || !qt_is_finite(angle)) {
-            THROW_DOM(DOMEXCEPTION_NOT_SUPPORTED_ERR, "createGridPattern(): Incorrect arguments")
-        }
-
-        QCanvasGridPattern gp(x, y, w, h);
-        gp.setLineColor(lineColor);
-        gp.setBackgroundColor(backgroundColor);
-        gp.setLineWidth(lineWidth);
-        gp.setFeather(feather);
-        gp.setRotation(angle);
-        RETURN_RESULT(scope.engine->fromVariant(QVariant::fromValue(gp)));
-    }
-
-    RETURN_UNDEFINED();
+    QCanvasGridPattern grid(x, y, width, height);
+    grid.setLineColor(lineColor);
+    grid.setBackgroundColor(backgroundColor);
+    grid.setLineWidth(lineWidth);
+    grid.setFeather(feather);
+    grid.setRotation(angle);
+    return grid;
 }
 
 /*!
@@ -2719,6 +1933,7 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createGridPattern(const Q
     Returns a new path2d object. Calling this is equal to HTML canvas "new Path2D()" command.
     \sa fill(), stroke()
   */
+
 /*!
     \qmlmethod path2d Canvas2DContext::createPath2D(path2d path)
 
@@ -2726,6 +1941,7 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createGridPattern(const Q
     Calling this is equal to HTML canvas "new Path2D(path)" command.
     \sa fill(), stroke()
   */
+
 /*!
     \qmlmethod path2d Canvas2DContext::createPath2D(string svgPath)
 
@@ -2733,34 +1949,12 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createGridPattern(const Q
     Calling this is equal to HTML canvas "new Path2D(d)" command.
     \sa fill(), stroke()
   */
-
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createPath2D(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+QCanvasPath QCanvas2DContext::createPath2D(const QString &svgPath,
+                                           const QTransform &transform) const
 {
-    QV4::Scope scope(b);
-    Q_UNUSED(thisObject);
-
     QCanvasPath path;
-    if (argc > 0) {
-        QV4::ScopedValue arg1(scope, argv[0]);
-        if (arg1->isString()) {
-            // svg string as an parameter.
-            QString svgPath = arg1->toQString();
-            QTransform transform;
-            if (argc >= 2) {
-                QV4::ScopedValue transformValue(scope, argv[1]);
-                if (transformValue->as<Object>())
-                    transform = QV4::ExecutionEngine::toVariant(transformValue, QMetaType::fromType<QTransform>()).value<QTransform>();
-            }
-            path.addPath(svgPath, transform);
-        } else if (arg1->isObject()) {
-            // Path2D as an parameter.
-            QCanvasPath inPath = QV4::ExecutionEngine::toVariant(arg1, QMetaType::fromType<QCanvasPath>()).value<QCanvasPath>();
-            if (!inPath.isEmpty())
-                path.addPath(inPath);
-        }
-    }
-
-    RETURN_RESULT(scope.engine->fromVariant(path));
+    path.addPath(svgPath, transform);
+    return path;
 }
 
 /*!
@@ -2770,15 +1964,6 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createPath2D(const QV4::F
 
     \sa getTransform()
   */
-
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createTransform2D(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
-{
-    QV4::Scope scope(b);
-    Q_UNUSED(thisObject);
-
-    QTransform t;
-    RETURN_RESULT(scope.engine->fromVariant(t));
-}
 
 /*!
     \qmlmethod void Canvas2DContext::drawBoxShadow(boxshadow2d shadow)
@@ -2808,17 +1993,9 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createTransform2D(const Q
 
     \sa createBoxShadow()
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_drawBoxShadow(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::drawBoxShadow(const QCanvasBoxShadow &shadow)
 {
-
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    QV4::ScopedValue value(scope, argc ? argv[0] : QV4::Value::undefinedValue());
-    QCanvasBoxShadow s = QV4::ExecutionEngine::toVariant(value, QMetaType::fromType<QCanvasBoxShadow>()).value<QCanvasBoxShadow>();
-    r->d()->context()->buffer()->drawBoxShadow(s);
-    RETURN_UNDEFINED();
+    m_buffer->drawBoxShadow(shadow);
 }
 
 /*!
@@ -2826,9 +2003,8 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_drawBoxShadow(const QV4::
     Returns an \l{imagepattern2d} object that uses the given image and repeats in the
     direction(s) given by the repetition argument.
 
-    The \a image parameter must be a valid Image item
-    or a loaded image url. If there is no image data, this function throws an
-    INVALID_STATE_ERR exception.
+    The \a image parameter must be an Image item or an image url. If the
+    image is not loaded yet, the returned pattern has no image.
 
     The allowed values for \a repetition are:
 
@@ -2838,6 +2014,7 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_drawBoxShadow(const QV4::
     \value "no-repeat" neither
 
     If the repetition argument is empty or null, the value "repeat" is used.
+    Other values throw a SyntaxError.
 
     Since Qt 6.13, the optional \a options object sets how the image is
     filtered:
@@ -2881,50 +2058,43 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_drawBoxShadow(const QV4::
     \sa strokeStyle
     \sa fillStyle
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createPattern(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+QCanvasImagePattern QCanvas2DContext::createPattern(const QVariant &image,
+                                                    const QString &repetition,
+                                                    const QVariantMap &options)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (argc >= 2) {
-        QCanvasImagePattern pattern;
-        QString filename = argv[0].toQStringNoThrow();
-        QImage patternTexture = r->d()->context()->createPixmap(QUrl(filename))->image();
-        if (!patternTexture.isNull()) {
-            QString repetition = argv[1].toQStringNoThrow();
-            // "repeat" is the default, even if the string is empty.
-            QCanvasPainter::ImageFlags flags;
-            if (repetition == QStringLiteral("repeat") || repetition.isEmpty()) {
-                flags.setFlag(QCanvasPainter::ImageFlag::Repeat, true);
-            } else if (repetition == QStringLiteral("repeat-x")) {
-                flags.setFlag(QCanvasPainter::ImageFlag::RepeatX, true);
-            } else if (repetition == QStringLiteral("repeat-y")) {
-                flags.setFlag(QCanvasPainter::ImageFlag::RepeatY, true);
-            } // else "no-repeat"
-
-            if (argc >= 3 && argv[2].isObject()) {
-                const QVariantMap options = QV4::ExecutionEngine::toVariant(
-                        argv[2], QMetaType::fromType<QVariantMap>()).toMap();
-                if (options.value(QStringLiteral("mipmaps"), false).toBool())
-                    flags.setFlag(QCanvasPainter::ImageFlag::GenerateMipmaps, true);
-                // Only an explicit false, not undefined
-                const QVariant smoothing = options.value(QStringLiteral("smoothing"));
-                if (smoothing.isValid() && !smoothing.isNull() && !smoothing.toBool())
-                    flags.setFlag(QCanvasPainter::ImageFlag::Nearest, true);
-            }
-
-            pattern.setImageSize(patternTexture.size()); // Default to image original size
-            r->d()->context()->addImagePattern(pattern, filename, patternTexture, flags);
-        }
-
-        RETURN_RESULT(scope.engine->fromVariant(QVariant::fromValue(pattern)));
+    // "repeat" is the default, also for an empty string
+    QCanvasPainter::ImageFlags flags;
+    if (repetition.isEmpty() || repetition == "repeat"_L1) {
+        flags |= QCanvasPainter::ImageFlag::Repeat;
+    } else if (repetition == "repeat-x"_L1) {
+        flags |= QCanvasPainter::ImageFlag::RepeatX;
+    } else if (repetition == "repeat-y"_L1) {
+        flags |= QCanvasPainter::ImageFlag::RepeatY;
+    } else if (repetition != "no-repeat"_L1) {
+        throwError(QJSValue::SyntaxError, u"createPattern(): Unknown repetition "_s + repetition);
+        return {};
     }
 
-    RETURN_UNDEFINED();
+    QCanvasImagePattern pattern;
+    QString url;
+    const auto loaded = pixmap(image, &url);
+    const QImage texture = loaded ? loaded->image() : QImage();
+    if (texture.isNull())
+        return pattern;
+
+    flags.setFlag(QCanvasPainter::ImageFlag::GenerateMipmaps,
+                  options.value(u"mipmaps"_s).toBool());
+    // Only an explicit false, not undefined
+    const QVariant smoothing = options.value(u"smoothing"_s);
+    flags.setFlag(QCanvasPainter::ImageFlag::Nearest,
+                  smoothing.isValid() && !smoothing.isNull() && !smoothing.toBool());
+
+    pattern.setImageSize(texture.size());
+    m_canvas->addImagePattern(pattern, url, texture, flags);
+    return pattern;
 }
 
-// ***** custom brushes *****
+// ******************** Custom brushes ********************
 
 /*!
     \qmlmethod custombrush2d Canvas2DContext::createCustomBrush(string brushFile)
@@ -2969,23 +2139,44 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createPattern(const QV4::
 
     \sa fillStyle, strokeStyle, {Custom Brushes}
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createCustomBrush(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+// The cached brushes are not changed, so each one created starts with the
+// default values, and its animation paused at zero
+QCanvasCustomBrush QCanvas2DContext::createCustomBrush(const QString &brushFile)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
+    if (brushFile.isEmpty()) {
+        throwError(QJSValue::TypeError, u"createCustomBrush(): No brush file"_s);
+        return {};
+    }
 
-    // Strings and urls
-    const QString brushFile = argc > 0 && !argv[0].isNullOrUndefined()
-            ? argv[0].toQStringNoThrow() : QString();
-    if (brushFile.isEmpty())
-        THROW_DOM(DOMEXCEPTION_NOT_SUPPORTED_ERR, "createCustomBrush(): Incorrect arguments");
+    QString file;
+    if (const QCanvasCustomBrush *cached = m_customBrushes.object(brushFile)) {
+        const auto failed = m_failedBrushStamps.constFind(brushFile);
+        if (failed == m_failedBrushStamps.cend())
+            return *cached;
+        // Loading files that failed is tried again when they change
+        file = brushFilePath(m_canvas, brushFile);
+        if (file.isEmpty() || *failed == fileStamp(file))
+            return *cached;
+    } else {
+        file = brushFilePath(m_canvas, brushFile);
+    }
 
-    const QCanvasCustomBrush brush = r->d()->context()->createCustomBrush(brushFile);
-    RETURN_RESULT(scope.engine->fromVariant(QVariant::fromValue(brush)));
+    QCanvasCustomBrush brush;
+    m_failedBrushStamps.remove(brushFile);
+    if (!file.isEmpty()) {
+        brush = QCanvasCustomBrush(file);
+        if (!brush.isValid()) {
+            qmlWarning(m_canvas) << "createCustomBrush(): Failed to create a brush from" << brushFile;
+            if (!file.startsWith(u':'))
+                m_failedBrushStamps.insert(brushFile, fileStamp(file));
+        }
+    }
+    // Also invalid ones, so that the warnings are not repeated in each paint
+    m_customBrushes.insert(brushFile, new QCanvasCustomBrush(brush));
+    return brush;
 }
 
-// ***** line styles *****
+// ******************** Line styles ********************
 
 /*!
     \qmlproperty string Canvas2DContext::lineCap
@@ -3021,49 +2212,16 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createCustomBrush(const Q
     \endcode
     \endtable
 */
-QV4::ReturnedValue QCanvasJSContext2D::method_get_lineCap(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+QString QCanvas2DContext::lineCap() const
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    switch (r->d()->context()->state.lineCap) {
-    case QCanvasPainter::LineCap::Round:
-        RETURN_RESULT(scope.engine->newString(QStringLiteral("round")));
-    case QCanvasPainter::LineCap::Square:
-        RETURN_RESULT(scope.engine->newString(QStringLiteral("square")));
-    case QCanvasPainter::LineCap::Butt:
-    default:
-        break;
-    }
-    RETURN_RESULT(scope.engine->newString(QStringLiteral("butt")));
+    return enumName(lineCaps, m_state.lineCap);
 }
 
-QV4::ReturnedValue QCanvasJSContext2D::method_set_lineCap(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::setLineCap(const QString &cap)
 {
-    if (!argc)
-        return QV4::Encode::undefined();
-
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    QString lineCap = argv[0].toQString();
-    QCanvasPainter::LineCap cap;
-    if (lineCap == QStringLiteral("round"))
-        cap = QCanvasPainter::LineCap::Round;
-    else if (lineCap == QStringLiteral("butt"))
-        cap = QCanvasPainter::LineCap::Butt;
-    else if (lineCap == QStringLiteral("square"))
-        cap = QCanvasPainter::LineCap::Square;
-    else
-        RETURN_UNDEFINED();
-
-    // Always set the cap
-    r->d()->context()->state.lineCap = cap;
-    r->d()->context()->buffer()->setLineCap(cap);
-
-    RETURN_UNDEFINED();
+    const auto value = enumValue(lineCaps, cap);
+    if (value && update(m_state.lineCap, *value))
+        m_buffer->setLineCap(*value);
 }
 
 /*!
@@ -3103,49 +2261,16 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_lineCap(const QV4::FunctionObj
 
     \sa miterLimit
 */
-QV4::ReturnedValue QCanvasJSContext2D::method_get_lineJoin(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+QString QCanvas2DContext::lineJoin() const
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    switch (r->d()->context()->state.lineJoin) {
-    case QCanvasPainter::LineJoin::Round:
-        RETURN_RESULT(scope.engine->newString(QStringLiteral("round")));
-    case QCanvasPainter::LineJoin::Bevel:
-        RETURN_RESULT(scope.engine->newString(QStringLiteral("bevel")));
-    case QCanvasPainter::LineJoin::Miter:
-    default:
-        break;
-    }
-    RETURN_RESULT(scope.engine->newString(QStringLiteral("miter")));
+    return enumName(lineJoins, m_state.lineJoin);
 }
 
-QV4::ReturnedValue QCanvasJSContext2D::method_set_lineJoin(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::setLineJoin(const QString &join)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (!argc)
-        THROW_TYPE_ERROR();
-
-    QString lineJoin = argv[0].toQString();
-    QCanvasPainter::LineJoin join;
-    if (lineJoin == QStringLiteral("round"))
-        join = QCanvasPainter::LineJoin::Round;
-    else if (lineJoin == QStringLiteral("bevel"))
-        join = QCanvasPainter::LineJoin::Bevel;
-    else if (lineJoin == QStringLiteral("miter"))
-        join = QCanvasPainter::LineJoin::Miter;
-    else
-        RETURN_UNDEFINED();
-
-    // Always set the join
-    r->d()->context()->state.lineJoin = join;
-    r->d()->context()->buffer()->setLineJoin(join);
-
-    RETURN_UNDEFINED();
+    const auto value = enumValue(lineJoins, join);
+    if (value && update(m_state.lineJoin, *value))
+        m_buffer->setLineJoin(*value);
 }
 
 /*!
@@ -3174,28 +2299,10 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_lineJoin(const QV4::FunctionOb
 
     \sa stroke()
 */
-QV4::ReturnedValue QCanvasJSContext2D::method_get_lineWidth(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+void QCanvas2DContext::setLineWidth(qreal width)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    RETURN_RESULT(QV4::Encode(r->d()->context()->state.lineWidth));
-}
-
-QV4::ReturnedValue QCanvasJSContext2D::method_set_lineWidth(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
-{
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    qreal w = argc ? argv[0].toNumber() : -1;
-
-    if (w > 0 && qt_is_finite(w) && w != r->d()->context()->state.lineWidth) {
-        r->d()->context()->state.lineWidth = w;
-        r->d()->context()->buffer()->setLineWidth(w);
-    }
-    RETURN_UNDEFINED();
+    if (width > 0 && isFinite(width) && update(m_state.lineWidth, width))
+        m_buffer->setLineWidth(width);
 }
 
 /*!
@@ -3233,28 +2340,10 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_lineWidth(const QV4::FunctionO
 
     \sa lineJoin
  */
-QV4::ReturnedValue QCanvasJSContext2D::method_get_miterLimit(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+void QCanvas2DContext::setMiterLimit(qreal limit)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    RETURN_RESULT(QV4::Encode(r->d()->context()->state.miterLimit));
-}
-
-QV4::ReturnedValue QCanvasJSContext2D::method_set_miterLimit(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
-{
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    qreal ml = argc ? argv[0].toNumber() : -1;
-
-    if (ml > 0 && qt_is_finite(ml) && ml != r->d()->context()->state.miterLimit) {
-        r->d()->context()->state.miterLimit = ml;
-        r->d()->context()->buffer()->setMiterLimit(ml);
-    }
-    RETURN_UNDEFINED();
+    if (limit > 0 && isFinite(limit) && update(m_state.miterLimit, limit))
+        m_buffer->setMiterLimit(limit);
 }
 
 /*!
@@ -3286,28 +2375,10 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_miterLimit(const QV4::Function
 
     \sa textAntialias
 */
-QV4::ReturnedValue QCanvasJSContext2D::method_get_antialias(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+void QCanvas2DContext::setAntialias(qreal antialias)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    RETURN_RESULT(QV4::Encode(r->d()->context()->state.antialias));
-}
-
-QV4::ReturnedValue QCanvasJSContext2D::method_set_antialias(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
-{
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    qreal w = argc ? argv[0].toNumber() : -1;
-
-    if (w >= 0 && qt_is_finite(w) && w != r->d()->context()->state.antialias) {
-        r->d()->context()->state.antialias = w;
-        r->d()->context()->buffer()->setAntialias(w);
-    }
-    RETURN_UNDEFINED();
+    if (antialias >= 0 && isFinite(antialias) && update(m_state.antialias, antialias))
+        m_buffer->setAntialias(antialias);
 }
 
 /*!
@@ -3337,28 +2408,10 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_antialias(const QV4::FunctionO
     \endcode
     \endtable
 */
-QV4::ReturnedValue QCanvasJSContext2D::method_get_textAntialias(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+void QCanvas2DContext::setTextAntialias(qreal antialias)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    RETURN_RESULT(QV4::Encode(r->d()->context()->state.textAntialias));
-}
-
-QV4::ReturnedValue QCanvasJSContext2D::method_set_textAntialias(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
-{
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    qreal w = argc ? argv[0].toNumber() : -1;
-
-    if (w >= 0 && qt_is_finite(w) && w != r->d()->context()->state.textAntialias) {
-        r->d()->context()->state.textAntialias = w;
-        r->d()->context()->buffer()->setTextAntialias(w);
-    }
-    RETURN_UNDEFINED();
+    if (antialias >= 0 && isFinite(antialias) && update(m_state.textAntialias, antialias))
+        m_buffer->setTextAntialias(antialias);
 }
 
 /*!
@@ -3387,30 +2440,10 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_textAntialias(const QV4::Funct
     \endtable
 
 */
-QV4::ReturnedValue QCanvasJSContext2D::method_get_textLineHeight(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+void QCanvas2DContext::setTextLineHeight(qreal height)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    RETURN_RESULT(QV4::Encode(r->d()->context()->state.textLineHeight));
-}
-
-QV4::ReturnedValue QCanvasJSContext2D::method_set_textLineHeight(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
-{
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (argc >= 1) {
-        qreal h = argv[0].toNumber();
-
-        if (qt_is_finite(h) && h != r->d()->context()->state.textLineHeight) {
-            r->d()->context()->state.textLineHeight = h;
-            r->d()->context()->buffer()->setTextLineHeight(h);
-        }
-    }
-    RETURN_UNDEFINED();
+    if (isFinite(height) && update(m_state.textLineHeight, height))
+        m_buffer->setTextLineHeight(height);
 }
 
 /*!
@@ -3444,30 +2477,10 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_textLineHeight(const QV4::Func
     \endcode
     \endtable
 */
-QV4::ReturnedValue QCanvasJSContext2D::method_get_highQualityStroking(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+void QCanvas2DContext::setHighQualityStroking(bool enabled)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    RETURN_RESULT(QV4::Encode(r->d()->context()->state.highQualityStroking));
-}
-
-QV4::ReturnedValue QCanvasJSContext2D::method_set_highQualityStroking(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
-{
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (argc >= 1) {
-        bool value = argv[0].toBoolean();
-
-        if (value != r->d()->context()->state.highQualityStroking) {
-            r->d()->context()->state.highQualityStroking = value;
-            r->d()->context()->buffer()->setHighQualityStroking(value);
-        }
-    }
-    RETURN_UNDEFINED();
+    if (update(m_state.highQualityStroking, enabled))
+        m_buffer->setHighQualityStroking(enabled);
 }
 
 /*!
@@ -3501,30 +2514,10 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_highQualityStroking(const QV4:
     \endcode
     \endtable
 */
-QV4::ReturnedValue QCanvasJSContext2D::method_get_windingEnforce(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+void QCanvas2DContext::setWindingEnforce(bool enabled)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    RETURN_RESULT(QV4::Encode(r->d()->context()->state.windingEnforce));
-}
-
-QV4::ReturnedValue QCanvasJSContext2D::method_set_windingEnforce(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
-{
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (argc >= 1) {
-        bool value = argv[0].toBoolean();
-
-        if (value != r->d()->context()->state.windingEnforce) {
-            r->d()->context()->state.windingEnforce = value;
-            r->d()->context()->buffer()->setWindingEnforce(value);
-        }
-    }
-    RETURN_UNDEFINED();
+    if (update(m_state.windingEnforce, enabled))
+        m_buffer->setWindingEnforce(enabled);
 }
 
 /*!
@@ -3543,20 +2536,6 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_windingEnforce(const QV4::Func
 
     \sa setLineDash()
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_getLineDash(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
-{
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    const QList<qreal> &pattern = r->d()->context()->state.lineDash;
-    QV4::ScopedArrayObject array(scope, scope.engine->newArrayObject(pattern.size()));
-    for (int i = 0; i < pattern.size(); ++i)
-        array->put(i, QV4::Value::fromDouble(pattern.at(i)));
-    array->setArrayLengthUnchecked(pattern.size());
-
-    RETURN_RESULT(*array);
-}
 
 /*!
     \qmlmethod void Canvas2DContext::setLineDash(list<real> segments)
@@ -3599,46 +2578,17 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_getLineDash(const QV4::Fu
 
     \sa getLineDash(), lineDashOffset, lineCap
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_setLineDash(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::setLineDash(const QList<qreal> &segments)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    QV4::ScopedObject segments(scope, argc ? argv[0] : QV4::Value::undefinedValue());
-    if (!segments)
-        THROW_TYPE_ERROR();
-
-    // Array-like objects, such as QML lists, are accepted. A huge length,
-    // for example of an object that is not a list, would only loop.
-    constexpr qint64 maxLength = 100000;
-    const qint64 length = segments->getLength();
-    if (scope.hasException())
-        return QV4::Encode::undefined();
-    if (length > maxLength)
-        THROW_TYPE_ERROR();
-
-    QV4::ScopedValue v(scope);
-    QList<qreal> pattern;
-    pattern.reserve(length);
-    for (qint64 i = 0; i < length; ++i) {
-        v = segments->get(uint(i));
-        const qreal segment = v->toNumber();
-        if (scope.hasException())
-            return QV4::Encode::undefined();
-        if (segment < 0 || !qt_is_finite(segment))
-            RETURN_UNDEFINED();
-        pattern.append(segment);
+    if (!std::all_of(segments.cbegin(), segments.cend(),
+                     [](qreal s) { return s >= 0 && isFinite(s); })) {
+        return;
     }
+    QList<qreal> pattern = segments;
     if (pattern.size() % 2)
-        pattern.append(QList<qreal>(pattern));
-
-    if (pattern != r->d()->context()->state.lineDash) {
-        r->d()->context()->state.lineDash = pattern;
-        r->d()->context()->buffer()->setLineDash(pattern);
-    }
-
-    RETURN_UNDEFINED();
+        pattern += segments;
+    if (update(m_state.lineDash, pattern))
+        m_buffer->setLineDash(pattern);
 }
 
 /*!
@@ -3670,31 +2620,13 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_setLineDash(const QV4::Fu
 
     \sa setLineDash()
 */
-QV4::ReturnedValue QCanvasJSContext2D::method_get_lineDashOffset(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+void QCanvas2DContext::setLineDashOffset(qreal offset)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    RETURN_RESULT(QV4::Encode(r->d()->context()->state.lineDashOffset));
+    if (isFinite(offset) && update(m_state.lineDashOffset, offset))
+        m_buffer->setLineDashOffset(offset);
 }
 
-QV4::ReturnedValue QCanvasJSContext2D::method_set_lineDashOffset(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
-{
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    const qreal offset = argc ? argv[0].toNumber() : qQNaN();
-
-    if (qt_is_finite(offset) && offset != r->d()->context()->state.lineDashOffset) {
-        r->d()->context()->state.lineDashOffset = offset;
-        r->d()->context()->buffer()->setLineDashOffset(offset);
-    }
-    RETURN_UNDEFINED();
-}
-
-// ***** direct rect methods *****
+// ******************** Direct rect methods ********************
 
 /*!
     \qmlmethod void Canvas2DContext::clearRect(real x, real y, real width, real height)
@@ -3715,20 +2647,10 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_lineDashOffset(const QV4::Func
     \endcode
     \endtable
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_clearRect(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::clearRect(qreal x, qreal y, qreal width, qreal height)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-
-    if (argc >= 4)
-        r->d()->context()->clearRect(argv[0].toNumber(),
-                                     argv[1].toNumber(),
-                                     argv[2].toNumber(),
-                                     argv[3].toNumber());
-
-    RETURN_UNDEFINED();
+    if (isFinite(x, y, width, height))
+        m_buffer->clearRect(QRectF(x, y, width, height));
 }
 
 /*!
@@ -3752,15 +2674,10 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_clearRect(const QV4::Func
 
     \sa fillStyle
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_fillRect(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::fillRect(qreal x, qreal y, qreal width, qreal height)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (argc >= 4)
-        r->d()->context()->fillRect(argv[0].toNumber(), argv[1].toNumber(), argv[2].toNumber(), argv[3].toNumber());
-    RETURN_UNDEFINED();
+    if (isFinite(x, y, width, height))
+        m_buffer->fillRect(QRectF(x, y, width, height));
 }
 
 /*!
@@ -3784,46 +2701,22 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_fillRect(const QV4::Funct
 
     \sa strokeStyle, lineWidth, lineJoin, miterLimit
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_strokeRect(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::strokeRect(qreal x, qreal y, qreal width, qreal height)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (argc >= 4)
-        r->d()->context()->strokeRect(argv[0].toNumber(), argv[1].toNumber(), argv[2].toNumber(), argv[3].toNumber());
-
-    RETURN_UNDEFINED();
+    if (isFinite(x, y, width, height))
+        m_buffer->strokeRect(QRectF(x, y, width, height));
 }
 
-// ***** path handling *****
+// ******************** Path handling ********************
 
 /*!
     \qmlmethod void Canvas2DContext::beginPath()
 
     Begins drawing a new path while clearing the current path.
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_beginPath(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+void QCanvas2DContext::beginPath()
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    r->d()->context()->beginPath();
-
-    RETURN_UNDEFINED();
-}
-
-// TODO: Document if supported
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_clip(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
-{
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    THROW_DOM(DOMEXCEPTION_NOT_SUPPORTED_ERR, "clip(): Method not supported");
-    r->d()->context()->clip();
-    RETURN_UNDEFINED();
+    m_buffer->beginPath();
 }
 
 /*!
@@ -3850,16 +2743,10 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_clip(const QV4::FunctionO
 
     \sa resetClipping()
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_setClipRect(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::setClipRect(qreal x, qreal y, qreal width, qreal height)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (argc >= 4)
-        r->d()->context()->setClipRect(argv[0].toNumber(), argv[1].toNumber(), argv[2].toNumber(), argv[3].toNumber());
-
-    RETURN_UNDEFINED();
+    if (isFinite(x, y, width, height))
+        m_buffer->clipRect(QRectF(x, y, width, height));
 }
 
 /*!
@@ -3868,15 +2755,9 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_setClipRect(const QV4::Fu
     Resets and disables clipping.
     \sa setClipRect()
  */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_resetClipping(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+void QCanvas2DContext::resetClipping()
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    r->d()->context()->resetClipping();
-
-    RETURN_UNDEFINED();
+    m_buffer->resetClipping();
 }
 
 /*!
@@ -3898,13 +2779,16 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_resetClipping(const QV4::
 
     \sa fillStyle, fillRule, {http://www.w3.org/TR/2dcontext/#dom-context-2d-fill}{W3C 2d context standard for fill}
 */
+
 /*!
     \qmlmethod void Canvas2DContext::fill(string fillRule)
 
     Fills the current path with the current fill style, and fill rule \a fillRule.
+    An unknown \a fillRule throws a TypeError.
 
     \sa fillStyle, fillRule
 */
+
 /*!
     \qmlmethod void Canvas2DContext::fill(path2d path, int pathGroup)
 
@@ -3939,6 +2823,7 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_resetClipping(const QV4::
 
     \sa fillStyle, path2d
 */
+
 /*!
     \qmlmethod void Canvas2DContext::fill(path2d path, string fillRule, int pathGroup)
 
@@ -3947,44 +2832,30 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_resetClipping(const QV4::
 
     \sa fillStyle, fillRule, path2d
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_fill(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::fill()
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r);
-    if (argc == 0) {
-        r->d()->context()->fill();
-    } else {
-        QV4::ScopedValue arg1(scope, argv[0]);
-        if (arg1->as<Object>()) {
-            // fill a path
-            QCanvasPath p = QV4::ExecutionEngine::toVariant(arg1, QMetaType::fromType<QCanvasPath>()).value<QCanvasPath>();
-            if (argc >= 2) {
-                QV4::ScopedValue arg2(scope, argv[1]);
-                if (arg2->isInt32()) {
-                    int pathGroup = arg2->toInteger();
-                    r->d()->context()->fillPath(p, pathGroup);
-                } else if (arg2->isString()) {
-                    auto rule = qcanvas_fill_rule_from_string(arg2->toQString());
-                    int pathGroup = -1;
-                    if (argc >= 3) {
-                        QV4::ScopedValue arg3(scope, argv[2]);
-                        pathGroup = arg3->toInteger();
-                    }
-                    r->d()->context()->fillPath(p, rule, pathGroup);
-                } else {
-                    THROW_DOM(DOMEXCEPTION_NOT_SUPPORTED_ERR, "fill: Incorrect arguments")
-                }
-            } else {
-                r->d()->context()->fillPath(p);
-            }
-        } else if (arg1->isString()) {
-            // Fill with a fillRule
-            auto rule = qcanvas_fill_rule_from_string(arg1->toQString());
-            r->d()->context()->fill(rule);
-        }
-    }
-    RETURN_UNDEFINED();
+    m_buffer->fill();
+}
+
+void QCanvas2DContext::fill(const QString &fillRule)
+{
+    if (const auto value = enumValue(fillRules, fillRule))
+        m_buffer->fill(*value);
+    else
+        throwError(QJSValue::TypeError, u"fill(): Unknown fill rule "_s + fillRule);
+}
+
+void QCanvas2DContext::fill(const QCanvasPath &path, int pathGroup)
+{
+    m_buffer->fillPath(path, pathGroup);
+}
+
+void QCanvas2DContext::fill(const QCanvasPath &path, const QString &fillRule, int pathGroup)
+{
+    if (const auto value = enumValue(fillRules, fillRule))
+        m_buffer->fillPath(path, *value, pathGroup);
+    else
+        throwError(QJSValue::TypeError, u"fill(): Unknown fill rule "_s + fillRule);
 }
 
 /*!
@@ -4006,6 +2877,7 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_fill(const QV4::FunctionO
 
     \sa strokeStyle, {http://www.w3.org/TR/2dcontext/#dom-context-2d-stroke}{W3C 2d context standard for stroke}
 */
+
 /*!
     \qmlmethod void Canvas2DContext::stroke(path2d path, int pathGroup)
 
@@ -4040,52 +2912,17 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_fill(const QV4::FunctionO
 
     \sa strokeStyle, path2d, {http://www.w3.org/TR/2dcontext/#dom-context-2d-stroke}{W3C 2d context standard for stroke}
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_stroke(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::stroke()
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-    if (argc == 0) {
-        r->d()->context()->stroke();
-    } else {
-        // stroke a path
-        QV4::ScopedValue value(scope, argv[0]);
-        if (value->as<Object>()) {
-            QCanvasPath p = QV4::ExecutionEngine::toVariant(value, QMetaType::fromType<QCanvasPath>()).value<QCanvasPath>();
-            if (argc >= 2) {
-                int pathGroup = argv[1].toInteger();
-                r->d()->context()->strokePath(p, pathGroup);
-            } else {
-                r->d()->context()->strokePath(p);
-            }
-        }
-    }
-    RETURN_UNDEFINED();
+    m_buffer->stroke();
 }
 
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_isPointInPath(const QV4::FunctionObject *b, const QV4::Value *, const QV4::Value *, int)
+void QCanvas2DContext::stroke(const QCanvasPath &path, int pathGroup)
 {
-    QV4::Scope scope(b);
-    THROW_DOM(DOMEXCEPTION_NOT_SUPPORTED_ERR, "Canvas2DContext::isPointInPath is not supported");
+    m_buffer->strokePath(path, pathGroup);
 }
 
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_drawFocusRing(const QV4::FunctionObject *b, const QV4::Value *, const QV4::Value *, int)
-{
-    QV4::Scope scope(b);
-    THROW_DOM(DOMEXCEPTION_NOT_SUPPORTED_ERR, "Canvas2DContext::drawFocusRing is not supported");
-}
-
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_setCaretSelectionRect(const QV4::FunctionObject *b, const QV4::Value *, const QV4::Value *, int)
-{
-    QV4::Scope scope(b);
-    THROW_DOM(DOMEXCEPTION_NOT_SUPPORTED_ERR, "Context2D::setCaretSelectionRect is not supported");
-}
-
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_caretBlinkRate(const QV4::FunctionObject *b, const QV4::Value *, const QV4::Value *, int)
-{
-    QV4::Scope scope(b);
-    THROW_DOM(DOMEXCEPTION_NOT_SUPPORTED_ERR, "Context2D::caretBlinkRate is not supported");
-}
+// ******************** Text ********************
 
 /*!
     \qmlproperty string Canvas2DContext::font
@@ -4110,30 +2947,11 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_caretBlinkRate(const QV4:
 
     The default font value is "10px sans-serif".
 */
-QV4::ReturnedValue QCanvasJSContext2D::method_get_font(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+void QCanvas2DContext::setFont(const QString &font)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    RETURN_RESULT(scope.engine->newString(r->d()->context()->state.font.toString()));
-}
-
-QV4::ReturnedValue QCanvasJSContext2D::method_set_font(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
-{
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    QV4::ScopedString s(scope, argc ? argv[0] : QV4::Value::undefinedValue(), QV4::ScopedString::Convert);
-    if (scope.hasException())
-        RETURN_UNDEFINED();
-    QFont font = QCanvas2DUtils::qFontFromString(s->toQString(), r->d()->context()->state.font);
-    if (font != r->d()->context()->state.font) {
-        r->d()->context()->state.font = font;
-        r->d()->context()->buffer()->setFont(font);
-    }
-    RETURN_UNDEFINED();
+    const QFont value = QCanvas2DUtils::qFontFromString(font, m_state.font);
+    if (update(m_state.font, value))
+        m_buffer->setFont(value);
 }
 
 /*!
@@ -4171,59 +2989,16 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_font(const QV4::FunctionObject
 
     \sa textBaseline
 */
-QV4::ReturnedValue QCanvasJSContext2D::method_get_textAlign(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+QString QCanvas2DContext::textAlign() const
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    switch (r->d()->context()->state.textAlign) {
-    case QCanvasPainter::TextAlign::End:
-        RETURN_RESULT(scope.engine->newString(QStringLiteral("end")));
-    case QCanvasPainter::TextAlign::Left:
-        RETURN_RESULT(scope.engine->newString(QStringLiteral("left")));
-    case QCanvasPainter::TextAlign::Right:
-        RETURN_RESULT(scope.engine->newString(QStringLiteral("right")));
-    case QCanvasPainter::TextAlign::Center:
-        RETURN_RESULT(scope.engine->newString(QStringLiteral("center")));
-    case QCanvasPainter::TextAlign::Start:
-    default:
-        break;
-    }
-    RETURN_RESULT(scope.engine->newString(QStringLiteral("start")));
+    return enumName(textAligns, m_state.textAlign);
 }
 
-QV4::ReturnedValue QCanvasJSContext2D::method_set_textAlign(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::setTextAlign(const QString &align)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    QV4::ScopedString s(scope, argc ? argv[0] : QV4::Value::undefinedValue(), QV4::ScopedString::Convert);
-    if (scope.hasException())
-        RETURN_UNDEFINED();
-    QString textAlign = s->toQString();
-
-    QCanvasPainter::TextAlign ta;
-    if (textAlign == QStringLiteral("start"))
-        ta = QCanvasPainter::TextAlign::Start;
-    else if (textAlign == QStringLiteral("end"))
-        ta = QCanvasPainter::TextAlign::End;
-    else if (textAlign == QStringLiteral("left"))
-        ta = QCanvasPainter::TextAlign::Left;
-    else if (textAlign == QStringLiteral("right"))
-        ta = QCanvasPainter::TextAlign::Right;
-    else if (textAlign == QStringLiteral("center"))
-        ta = QCanvasPainter::TextAlign::Center;
-    else
-        RETURN_UNDEFINED();
-
-    r->d()->context()->buffer()->setTextAlign(ta);
-
-    if (ta != r->d()->context()->state.textAlign)
-        r->d()->context()->state.textAlign = ta;
-
-    RETURN_UNDEFINED();
+    const auto value = enumValue(textAligns, align);
+    if (value && update(m_state.textAlign, *value))
+        m_buffer->setTextAlign(*value);
 }
 
 /*!
@@ -4260,58 +3035,16 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_textAlign(const QV4::FunctionO
 
     \sa textAlign
 */
-QV4::ReturnedValue QCanvasJSContext2D::method_get_textBaseline(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+QString QCanvas2DContext::textBaseline() const
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    switch (r->d()->context()->state.textBaseline) {
-    case QCanvasPainter::TextBaseline::Hanging:
-        RETURN_RESULT(scope.engine->newString(QStringLiteral("hanging")));
-    case QCanvasPainter::TextBaseline::Top:
-        RETURN_RESULT(scope.engine->newString(QStringLiteral("top")));
-    case QCanvasPainter::TextBaseline::Bottom:
-        RETURN_RESULT(scope.engine->newString(QStringLiteral("bottom")));
-    case QCanvasPainter::TextBaseline::Middle:
-        RETURN_RESULT(scope.engine->newString(QStringLiteral("middle")));
-    case QCanvasPainter::TextBaseline::Alphabetic:
-    default:
-        break;
-    }
-    RETURN_RESULT(scope.engine->newString(QStringLiteral("alphabetic")));
+    return enumName(textBaselines, m_state.textBaseline);
 }
 
-QV4::ReturnedValue QCanvasJSContext2D::method_set_textBaseline(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::setTextBaseline(const QString &baseline)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-    QV4::ScopedString s(scope, argc ? argv[0] : QV4::Value::undefinedValue(), QV4::ScopedString::Convert);
-    if (scope.hasException())
-        RETURN_UNDEFINED();
-    QString textBaseline = s->toQString();
-
-    QCanvasPainter::TextBaseline tb;
-    if (textBaseline == QStringLiteral("alphabetic"))
-        tb = QCanvasPainter::TextBaseline::Alphabetic;
-    else if (textBaseline == QStringLiteral("hanging"))
-        tb = QCanvasPainter::TextBaseline::Hanging;
-    else if (textBaseline == QStringLiteral("top"))
-        tb = QCanvasPainter::TextBaseline::Top;
-    else if (textBaseline == QStringLiteral("bottom"))
-        tb = QCanvasPainter::TextBaseline::Bottom;
-    else if (textBaseline == QStringLiteral("middle"))
-        tb = QCanvasPainter::TextBaseline::Middle;
-    else
-        RETURN_UNDEFINED();
-
-    r->d()->context()->buffer()->setTextBaseline(tb);
-
-    if (tb != r->d()->context()->state.textBaseline)
-        r->d()->context()->state.textBaseline = tb;
-
-    RETURN_UNDEFINED();
+    const auto value = enumValue(textBaselines, baseline);
+    if (value && update(m_state.textBaseline, *value))
+        m_buffer->setTextBaseline(*value);
 }
 
 /*!
@@ -4352,54 +3085,16 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_textBaseline(const QV4::Functi
     \endcode
     \endtable
 */
-QV4::ReturnedValue QCanvasJSContext2D::method_get_textWrapMode(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+QString QCanvas2DContext::textWrapMode() const
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    switch (r->d()->context()->state.textWrapMode) {
-    case QCanvasPainter::WrapMode::WordWrap:
-        RETURN_RESULT(scope.engine->newString(QStringLiteral("wordwrap")));
-    case QCanvasPainter::WrapMode::Wrap:
-        RETURN_RESULT(scope.engine->newString(QStringLiteral("wrap")));
-    case QCanvasPainter::WrapMode::WrapAnywhere:
-        RETURN_RESULT(scope.engine->newString(QStringLiteral("wrapanywhere")));
-    case QCanvasPainter::WrapMode::NoWrap:
-    default:
-        break;
-    }
-    RETURN_RESULT(scope.engine->newString(QStringLiteral("nowrap")));
+    return enumName(wrapModes, m_state.textWrapMode);
 }
 
-QV4::ReturnedValue QCanvasJSContext2D::method_set_textWrapMode(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::setTextWrapMode(const QString &mode)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-    QV4::ScopedString s(scope, argc ? argv[0] : QV4::Value::undefinedValue(), QV4::ScopedString::Convert);
-    if (scope.hasException())
-        RETURN_UNDEFINED();
-    QString textWrapMode = s->toQString();
-
-    QCanvasPainter::WrapMode tw;
-    if (textWrapMode == QStringLiteral("nowrap"))
-        tw = QCanvasPainter::WrapMode::NoWrap;
-    else if (textWrapMode == QStringLiteral("wordwrap"))
-        tw = QCanvasPainter::WrapMode::WordWrap;
-    else if (textWrapMode == QStringLiteral("wrap"))
-        tw = QCanvasPainter::WrapMode::Wrap;
-    else if (textWrapMode == QStringLiteral("wrapanywhere"))
-        tw = QCanvasPainter::WrapMode::WrapAnywhere;
-    else
-        RETURN_UNDEFINED();
-
-    r->d()->context()->buffer()->setTextWrapMode(tw);
-
-    if (tw != r->d()->context()->state.textWrapMode)
-        r->d()->context()->state.textWrapMode = tw;
-
-    RETURN_UNDEFINED();
+    const auto value = enumValue(wrapModes, mode);
+    if (value && update(m_state.textWrapMode, *value))
+        m_buffer->setTextWrapMode(*value);
 }
 
 /*!
@@ -4430,55 +3125,16 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_textWrapMode(const QV4::Functi
     \endcode
     \endtable
 */
-QV4::ReturnedValue QCanvasJSContext2D::method_get_textDirection(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+QString QCanvas2DContext::direction() const
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    switch (r->d()->context()->state.textDirection) {
-    case QCanvasPainter::TextDirection::LeftToRight:
-        RETURN_RESULT(scope.engine->newString(QStringLiteral("ltr")));
-    case QCanvasPainter::TextDirection::RightToLeft:
-        RETURN_RESULT(scope.engine->newString(QStringLiteral("rtl")));
-    case QCanvasPainter::TextDirection::Auto:
-        RETURN_RESULT(scope.engine->newString(QStringLiteral("auto")));
-    case QCanvasPainter::TextDirection::Inherit:
-    default:
-        break;
-    }
-    RETURN_RESULT(scope.engine->newString(QStringLiteral("inherit")));
+    return enumName(textDirections, m_state.textDirection);
 }
 
-QV4::ReturnedValue QCanvasJSContext2D::method_set_textDirection(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::setDirection(const QString &direction)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    QV4::ScopedString s(scope, argc ? argv[0] : QV4::Value::undefinedValue(), QV4::ScopedString::Convert);
-    if (scope.hasException())
-        RETURN_UNDEFINED();
-    QString textDirection = s->toQString();
-
-    QCanvasPainter::TextDirection td;
-    if (textDirection == QStringLiteral("inherit"))
-        td = QCanvasPainter::TextDirection::Inherit;
-    else if (textDirection == QStringLiteral("ltr"))
-        td = QCanvasPainter::TextDirection::LeftToRight;
-    else if (textDirection == QStringLiteral("rtl"))
-        td = QCanvasPainter::TextDirection::RightToLeft;
-    else if (textDirection == QStringLiteral("auto"))
-        td = QCanvasPainter::TextDirection::Auto;
-    else
-        RETURN_UNDEFINED();
-
-    if (td != r->d()->context()->state.textDirection) {
-        r->d()->context()->state.textDirection = td;
-        r->d()->context()->buffer()->setTextDirection(td);
-    }
-
-    RETURN_UNDEFINED();
+    const auto value = enumValue(textDirections, direction);
+    if (value && update(m_state.textDirection, *value))
+        m_buffer->setTextDirection(*value);
 }
 
 /*!
@@ -4512,6 +3168,7 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_textDirection(const QV4::Funct
 
     \sa font, textAlign, textBaseline, textWrapMode
 */
+
 /*!
     \qmlmethod void Canvas2DContext::fillText(text, x, y, width, height)
 
@@ -4541,49 +3198,17 @@ QV4::ReturnedValue QCanvasJSContext2D::method_set_textDirection(const QV4::Funct
 
     \sa font, textAlign, textBaseline, textWrapMode
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_fillText(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::fillText(const QString &text, qreal x, qreal y, qreal maxWidth)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (argc >= 5) {
-        qreal x = argv[1].toNumber();
-        qreal y = argv[2].toNumber();
-        qreal width = argv[3].toNumber();
-        qreal height = argv[4].toNumber();
-        if (!qt_is_finite(x) || !qt_is_finite(y) || !qt_is_finite(width) || !qt_is_finite(height))
-            RETURN_UNDEFINED();
-
-        r->d()->context()->buffer()->drawTextRect(argv[0].toQStringNoThrow(), x, y, width, height);
-    } else if (argc >= 3) {
-        qreal x = argv[1].toNumber();
-        qreal y = argv[2].toNumber();
-        qreal maxWidth = 0;
-        if (argc >= 4) maxWidth = argv[3].toNumber();
-        if (!qt_is_finite(x) || !qt_is_finite(y) || !qt_is_finite(maxWidth))
-            RETURN_UNDEFINED();
-
-        r->d()->context()->buffer()->drawText(argv[0].toQStringNoThrow(), x, y, maxWidth);
-    }
-
-    RETURN_UNDEFINED();
+    if (isFinite(x, y, maxWidth))
+        m_buffer->drawText(text, x, y, maxWidth);
 }
 
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_strokeText(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::fillText(const QString &text, qreal x, qreal y, qreal width, qreal height)
 {
-    QV4::Scope scope(b);
-    Q_UNUSED(thisObject);
-    Q_UNUSED(argv);
-    Q_UNUSED(argc);
-
-    THROW_DOM(DOMEXCEPTION_NOT_SUPPORTED_ERR, "strokeText(): Method not supported");
-
-    RETURN_UNDEFINED();
+    if (isFinite(x, y, width, height))
+        m_buffer->drawTextRect(text, x, y, width, height);
 }
-
-// TODO: Should this be extended to cover the HTML canvas measureText(),
-// so return full TextMetrics object and not just width?
 
 /*!
     \qmlmethod object Canvas2DContext::measureText(text)
@@ -4593,30 +3218,55 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_strokeText(const QV4::Fun
     current font. When \a text contains line breaks (\c{"\\n"}, \c{"\\r\\n"}
     or U+2028), the width is that of the widest line.
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_measureText(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+QVariantMap QCanvas2DContext::measureText(const QString &text) const
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (argc >= 1) {
-        QFontMetricsF fm(r->d()->context()->state.font);
-        // Like fillText(), break the lines at "\n", "\r\n" and U+2028
-        QString text = argv[0].toQStringNoThrow();
-        text.replace(QLatin1StringView("\r\n"), QString(QChar::LineSeparator));
-        text.replace(u'\n', QChar::LineSeparator);
-        qreal width = 0;
-        for (const QString &line : text.split(QChar::LineSeparator))
-            width = qMax(width, fm.horizontalAdvance(line));
-        QV4::ScopedObject tm(scope, scope.engine->newObject());
-        tm->put(QV4::ScopedString(scope, scope.engine->newIdentifier(QStringLiteral("width"))).getPointer(),
-                QV4::ScopedValue(scope, QV4::Value::fromDouble(width)));
-        RETURN_RESULT(*tm);
-    }
-    RETURN_UNDEFINED();
+    // Like fillText(), break the lines at "\n", "\r\n" and U+2028
+    QString lines = text;
+    lines.replace("\r\n"_L1, QString(QChar::LineSeparator));
+    lines.replace(u'\n', QChar::LineSeparator);
+    const QFontMetricsF metrics(m_state.font);
+    qreal width = 0;
+    for (const QString &line : lines.split(QChar::LineSeparator))
+        width = qMax(width, metrics.horizontalAdvance(line));
+    return { { u"width"_s, width } };
 }
 
-// ***** drawing images *****
+// ******************** Images ********************
+
+// Returns the pixmap of an Image item or an url, and the url
+QQmlRefPointer<QCanvas2DPixmap> QCanvas2DContext::pixmap(const QVariant &image, QString *url)
+{
+    if (QObject *object = image.value<QObject *>()) {
+        if (auto *imageItem = qobject_cast<QQuickImage *>(object)) {
+            *url = imageItem->source().toString();
+            return m_canvas->loadedPixmap(imageItem->source());
+        }
+    } else if (image.metaType() == QMetaType::fromType<QString>()
+               || image.metaType() == QMetaType::fromType<QUrl>()) {
+        if (const QUrl imageUrl = image.toUrl(); imageUrl.isValid()) {
+            *url = image.toString();
+            return m_canvas->loadedPixmap(imageUrl);
+        }
+    }
+    throwError(QJSValue::TypeError, u"Not an Image item or an image url"_s);
+    return {};
+}
+
+void QCanvas2DContext::drawPixmap(const QQmlRefPointer<QCanvas2DPixmap> &pixmap,
+                                  const QString &url, const QRectF &sourceRect,
+                                  const QRectF &targetRect)
+{
+    if (!isFinite(sourceRect.x(), sourceRect.y(), sourceRect.width(), sourceRect.height(),
+                  targetRect.x(), targetRect.y(), targetRect.width(), targetRect.height())) {
+        return;
+    }
+    if (sourceRect.isEmpty() || sourceRect.x() < 0 || sourceRect.y() < 0
+        || sourceRect.right() > pixmap->width() || sourceRect.bottom() > pixmap->height()) {
+        throwError(QJSValue::RangeError, u"drawImage(): The source rect is outside the image"_s);
+        return;
+    }
+    m_buffer->drawPixmap(pixmap, url, sourceRect, targetRect);
+}
 
 /*!
     \qmlmethod void Canvas2DContext::drawImage(variant image, real dx, real dy)
@@ -4639,6 +3289,7 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_measureText(const QV4::Fu
     \sa Image, Canvas2D::loadImage, Canvas2D::isImageLoaded, Canvas2D::imageLoaded
     \sa {http://www.w3.org/TR/2dcontext/#dom-context-2d-drawimage}{W3C 2d context standard for drawImage}
 */
+
 /*!
     \qmlmethod void Canvas2DContext::drawImage(variant image, real dx, real dy, real dw, real dh)
     This is an overloaded function.
@@ -4657,6 +3308,7 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_measureText(const QV4::Fu
     \sa Image, Canvas2D::loadImage(), Canvas2D::isImageLoaded, Canvas2D::imageLoaded
     \sa {http://www.w3.org/TR/2dcontext/#dom-context-2d-drawimage}{W3C 2d context standard for drawImage}
 */
+
 /*!
     \qmlmethod void Canvas2DContext::drawImage(variant image, real sx, real sy, real sw, real sh, real dx, real dy, real dw, real dh)
     This is an overloaded function.
@@ -4677,146 +3329,31 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_measureText(const QV4::Fu
     \sa Image, Canvas2D::loadImage(), Canvas2D::isImageLoaded, Canvas2D::imageLoaded
     \sa {http://www.w3.org/TR/2dcontext/#dom-context-2d-drawimage}{W3C 2d context standard for drawImage}
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_drawImage(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::drawImage(const QVariant &image, qreal dx, qreal dy)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    qreal sx, sy, sw, sh, dx, dy, dw, dh;
-
-    if (!argc)
-        RETURN_UNDEFINED();
-
-    QQmlRefPointer<QCanvas2DPixmap> pixmap;
-
-    QV4::ScopedValue arg(scope, argv[0]);
-    QString filename;
-    if (arg->isString()) {
-        filename = arg->toQString();
-        QUrl url(filename);
-        if (!url.isValid())
-            THROW_DOM(DOMEXCEPTION_TYPE_MISMATCH_ERR, "drawImage(), type mismatch");
-
-        pixmap = r->d()->context()->createPixmap(url);
-    } else if (arg->isObject()) {
-        QV4::Scoped<QV4::QObjectWrapper> qobjectWrapper(scope, arg);
-        if (!!qobjectWrapper) {
-            if (QQuickImage *imageItem = qobject_cast<QQuickImage*>(qobjectWrapper->object())) {
-                pixmap = r->d()->context()->createPixmap(imageItem->source());
-            } else if (QCanvas2DItem *canvas = qobject_cast<QCanvas2DItem*>(qobjectWrapper->object())) {
-                Q_UNUSED(canvas);
-                THROW_DOM(DOMEXCEPTION_NOT_SUPPORTED_ERR, "drawImage(): Canvas2D not supported");
-            } else {
-                THROW_DOM(DOMEXCEPTION_TYPE_MISMATCH_ERR, "drawImage(), type mismatch");
-            }
-        } else {
-            QUrl url(arg->toQStringNoThrow());
-            if (url.isValid())
-                pixmap = r->d()->context()->createPixmap(url);
-            else
-                THROW_DOM(DOMEXCEPTION_TYPE_MISMATCH_ERR, "drawImage(), type mismatch");
-        }
-    } else {
-        THROW_DOM(DOMEXCEPTION_TYPE_MISMATCH_ERR, "drawImage(), type mismatch");
+    QString url;
+    if (const auto p = pixmap(image, &url); p && p->isValid()) {
+        const QRectF rect(0, 0, p->width(), p->height());
+        drawPixmap(p, url, rect, rect.translated(dx, dy));
     }
-
-    if (pixmap.isNull() || !pixmap->isValid())
-        RETURN_UNDEFINED();
-
-    if (argc >= 9) {
-        sx = argv[1].toNumber();
-        sy = argv[2].toNumber();
-        sw = argv[3].toNumber();
-        sh = argv[4].toNumber();
-        dx = argv[5].toNumber();
-        dy = argv[6].toNumber();
-        dw = argv[7].toNumber();
-        dh = argv[8].toNumber();
-    } else if (argc >= 5) {
-        sx = 0;
-        sy = 0;
-        sw = pixmap->width();
-        sh = pixmap->height();
-        dx = argv[1].toNumber();
-        dy = argv[2].toNumber();
-        dw = argv[3].toNumber();
-        dh = argv[4].toNumber();
-    } else if (argc >= 3) {
-        dx = argv[1].toNumber();
-        dy = argv[2].toNumber();
-        sx = 0;
-        sy = 0;
-        sw = pixmap->width();
-        sh = pixmap->height();
-        dw = sw;
-        dh = sh;
-    } else {
-        RETURN_UNDEFINED();
-    }
-
-    if (!qt_is_finite(sx)
-        || !qt_is_finite(sy)
-        || !qt_is_finite(sw)
-        || !qt_is_finite(sh)
-        || !qt_is_finite(dx)
-        || !qt_is_finite(dy)
-        || !qt_is_finite(dw)
-        || !qt_is_finite(dh))
-        RETURN_UNDEFINED();
-
-    if (sx < 0
-        || sy < 0
-        || sw == 0
-        || sh == 0
-        || sx + sw > pixmap->width()
-        || sy + sh > pixmap->height()
-        || sx + sw < 0 || sy + sh < 0) {
-        THROW_DOM(DOMEXCEPTION_INDEX_SIZE_ERR, "drawImage(), index size error");
-    }
-
-    r->d()->context()->buffer()->drawPixmap(pixmap, filename, QRectF(sx, sy, sw, sh), QRectF(dx, dy, dw, dh));
-
-    RETURN_UNDEFINED();
 }
 
-// ***** pixel manipulation *****
-
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createImageData(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::drawImage(const QVariant &image, qreal dx, qreal dy, qreal dw, qreal dh)
 {
-    QV4::Scope scope(b);
-    Q_UNUSED(thisObject);
-    Q_UNUSED(argv);
-    Q_UNUSED(argc);
-
-    THROW_DOM(DOMEXCEPTION_NOT_SUPPORTED_ERR, "createImageData(): Method not supported");
-
-    RETURN_UNDEFINED();
+    QString url;
+    if (const auto p = pixmap(image, &url); p && p->isValid())
+        drawPixmap(p, url, QRectF(0, 0, p->width(), p->height()), QRectF(dx, dy, dw, dh));
 }
 
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_getImageData(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::drawImage(const QVariant &image, qreal sx, qreal sy, qreal sw, qreal sh,
+                                 qreal dx, qreal dy, qreal dw, qreal dh)
 {
-    QV4::Scope scope(b);
-    Q_UNUSED(thisObject);
-    Q_UNUSED(argv);
-    Q_UNUSED(argc);
-
-    THROW_DOM(DOMEXCEPTION_NOT_SUPPORTED_ERR, "getImageData(): Method not supported");
-
-    RETURN_RESULT(QV4::Encode::null());
+    QString url;
+    if (const auto p = pixmap(image, &url); p && p->isValid())
+        drawPixmap(p, url, QRectF(sx, sy, sw, sh), QRectF(dx, dy, dw, dh));
 }
 
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_putImageData(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
-{
-    QV4::Scope scope(b);
-    Q_UNUSED(thisObject);
-    Q_UNUSED(argv);
-    Q_UNUSED(argc);
-
-    THROW_DOM(DOMEXCEPTION_NOT_SUPPORTED_ERR, "putImageData(): Method not supported");
-
-    RETURN_UNDEFINED();
-}
+// ******************** Resources ********************
 
 /*!
     \qmlmethod void Canvas2DContext::cleanupResources()
@@ -4828,14 +3365,9 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_putImageData(const QV4::F
     This may potentially lead to more expensive drawing calls
     afterwards.
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_cleanupResources(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *, int)
+void QCanvas2DContext::cleanupResources()
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    r->d()->context()->buffer()->cleanupResources();
-    RETURN_UNDEFINED();
+    m_buffer->cleanupResources();
 }
 
 /*!
@@ -4855,440 +3387,9 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_cleanupResources(const QV
 
     \sa fill(), stroke()
 */
-QV4::ReturnedValue QCanvasJSContext2DPrototype::method_removePathGroup(const QV4::FunctionObject *b, const QV4::Value *thisObject, const QV4::Value *argv, int argc)
+void QCanvas2DContext::removePathGroup(int pathGroup)
 {
-    QV4::Scope scope(b);
-    QV4::Scoped<QCanvasJSContext2D> r(scope, *thisObject);
-    CHECK_CONTEXT(r)
-
-    if (argc >= 1) {
-        int pathGroup = argv[0].toInteger();
-        r->d()->context()->buffer()->removePathGroup(pathGroup);
-    }
-    RETURN_UNDEFINED();
-}
-
-// ***** transformations *****
-
-void QCanvas2DContext::rotate(qreal angle)
-{
-    if (!qt_is_finite(angle))
-        return;
-
-    state.transform.rotateRadians(angle);
-    buffer()->rotate(angle);
-}
-
-void QCanvas2DContext::scale(qreal x,  qreal y)
-{
-    if (!qt_is_finite(x) || !qt_is_finite(y))
-        return;
-
-    state.transform.scale(x, y);
-    buffer()->scale(x, y);
-}
-
-void QCanvas2DContext::shear(qreal h, qreal v)
-{
-    if (!qt_is_finite(h) || !qt_is_finite(v))
-        return ;
-
-    state.transform.shear(h, v);
-    buffer()->shear(h, v);
-}
-
-void QCanvas2DContext::translate(qreal x, qreal y)
-{
-    if (!qt_is_finite(x) || !qt_is_finite(y))
-        return ;
-
-    state.transform.translate(x, y);
-    buffer()->translate(x, y);
-}
-
-void QCanvas2DContext::transform(qreal a, qreal b, qreal c, qreal d, qreal e, qreal f)
-{
-    if (!qt_is_finite(a) || !qt_is_finite(b) || !qt_is_finite(c) || !qt_is_finite(d) || !qt_is_finite(e) || !qt_is_finite(f))
-        return;
-
-    QTransform transform(a, b, c, d, e, f);
-    state.transform = transform * state.transform;
-    buffer()->transform(transform);
-}
-
-void QCanvas2DContext::setTransform(qreal a, qreal b, qreal c, qreal d, qreal e, qreal f)
-{
-    if (!qt_is_finite(a) || !qt_is_finite(b) || !qt_is_finite(c) || !qt_is_finite(d) || !qt_is_finite(e) || !qt_is_finite(f))
-        return;
-
-    QTransform transform(a, b, c, d, e, f);
-    state.transform = transform;
-    buffer()->setTransform(transform);
-}
-
-// ***** direct rect methods *****
-
-void QCanvas2DContext::clearRect(qreal x, qreal y, qreal w, qreal h)
-{
-    if (!qt_is_finite(x) || !qt_is_finite(y) || !qt_is_finite(w) || !qt_is_finite(h))
-        return;
-
-    buffer()->clearRect(QRectF(x, y, w, h));
-}
-
-void QCanvas2DContext::fillRect(qreal x, qreal y, qreal w, qreal h)
-{
-    if (!qt_is_finite(x) || !qt_is_finite(y) || !qt_is_finite(w) || !qt_is_finite(h))
-        return;
-
-    buffer()->fillRect(QRectF(x, y, w, h));
-}
-
-void QCanvas2DContext::strokeRect(qreal x, qreal y, qreal w, qreal h)
-{
-    if (!qt_is_finite(x) || !qt_is_finite(y) || !qt_is_finite(w) || !qt_is_finite(h))
-        return;
-
-    buffer()->strokeRect(QRectF(x, y, w, h));
-}
-
-// ***** path handling *****
-
-void QCanvas2DContext::beginPath()
-{
-    buffer()->beginPath();
-}
-
-void QCanvas2DContext::clip()
-{
-    // TODO: Clipping to current shape not implemented
-}
-
-void QCanvas2DContext::setClipRect(qreal x, qreal y, qreal w, qreal h)
-{
-    if (!qt_is_finite(x) || !qt_is_finite(y) || !qt_is_finite(w) || !qt_is_finite(h))
-        return;
-
-    buffer()->clipRect(QRectF(x, y, w, h));
-}
-
-void QCanvas2DContext::resetClipping()
-{
-    buffer()->resetClipping();
-}
-
-void QCanvas2DContext::fill()
-{
-    buffer()->fill();
-}
-
-void QCanvas2DContext::fill(QCanvasPainter::FillRule fillRule)
-{
-    buffer()->fill(fillRule);
-}
-
-void QCanvas2DContext::stroke()
-{
-    buffer()->stroke();
-}
-
-void QCanvas2DContext::fillPath(const QCanvasPath &path, int pathGroup)
-{
-    buffer()->fillPath(path, pathGroup);
-}
-
-void QCanvas2DContext::fillPath(const QCanvasPath &path, QCanvasPainter::FillRule fillRule, int pathGroup)
-{
-    buffer()->fillPath(path, fillRule, pathGroup);
-}
-
-void QCanvas2DContext::strokePath(const QCanvasPath &path, int pathGroup)
-{
-    buffer()->strokePath(path, pathGroup);
-}
-
-// ***** other *****
-
-void QCanvas2DContext::setGrabbedImage(const QImage& grab)
-{
-    m_grabbedImage = grab;
-    m_grabbed = true;
-}
-
-QQmlRefPointer<QCanvas2DPixmap> QCanvas2DContext::createPixmap(const QUrl& url, QSizeF sourceSize)
-{
-    return m_canvas->loadedPixmap(url, sourceSize);
-}
-
-QCanvas2DContext::QCanvas2DContext(QObject *parent)
-    : QObject(parent)
-      , m_buffer(new QCanvas2DCommandBuffer)
-      , m_v4engine(nullptr)
-      , m_grabbed(false)
-{
-    m_customBrushes.setMaxCost(32);
-}
-
-QCanvas2DContext::~QCanvas2DContext()
-{
-    delete m_buffer;
-}
-
-QV4::ReturnedValue QCanvas2DContext::v4value() const
-{
-    return m_v4value.value();
-}
-
-QStringList QCanvas2DContext::contextNames() const
-{
-    return QStringList() << QStringLiteral("2d");
-}
-
-void QCanvas2DContext::init(QCanvas2DItem *canvasItem, const QVariantMap &args)
-{
-    Q_UNUSED(args);
-
-    m_canvas = canvasItem;
-
-    reset();
-}
-
-void QCanvas2DContext::flush()
-{
-    // TODO: Should we reset the state on every frame?
-    // Currently required for state handling to work correctly.
-    reset();
-
-    if (m_buffer)
-        m_canvas->setCcb(m_buffer);
-}
-
-void QCanvas2DContext::addImagePattern(const QCanvasImagePattern &pattern, const QString &url, const QImage &image, QCanvasPainter::ImageFlags flags)
-{
-    m_canvas->addImagePattern(pattern, url, image, flags);
-}
-
-// Returns the file path of a brush file given in QML
-static QString brushFilePath(const QCanvas2DItem *canvas, const QString &path)
-{
-    if (path.isEmpty() || path.startsWith(u':') || QDir::isAbsolutePath(path))
-        return path;
-    const QUrl url = canvas->resolvedUrl(QUrl(path));
-    const QString file = QQmlFile::urlToLocalFileOrQrc(url);
-    if (file.isEmpty())
-        qmlWarning(canvas) << "createCustomBrush(): Only local files and resources are supported:" << url;
-    return file;
-}
-
-// The modification times of a file and of its directory, and the size of the
-// file. They change when the file, or its shaders next to it, are written.
-static std::array<qint64, 3> fileStamp(const QString &file)
-{
-    const QFileInfo info(file);
-    const QFileInfo dir(info.absolutePath());
-    return { info.lastModified().toMSecsSinceEpoch(), info.size(),
-             dir.lastModified().toMSecsSinceEpoch() };
-}
-
-// The cached brushes are not changed, so each one created starts with the
-// default values, and its animation paused at zero
-QCanvasCustomBrush QCanvas2DContext::createCustomBrush(const QString &brushFile)
-{
-    QString file;
-    if (const QCanvasCustomBrush *cached = m_customBrushes.object(brushFile)) {
-        const auto failed = m_failedBrushStamps.constFind(brushFile);
-        if (failed == m_failedBrushStamps.cend())
-            return *cached;
-        // Loading files that failed is tried again when they change
-        file = brushFilePath(m_canvas, brushFile);
-        if (file.isEmpty() || *failed == fileStamp(file))
-            return *cached;
-    } else {
-        file = brushFilePath(m_canvas, brushFile);
-    }
-
-    QCanvasCustomBrush brush;
-    m_failedBrushStamps.remove(brushFile);
-    if (!file.isEmpty()) {
-        brush = QCanvasCustomBrush(file);
-        if (!brush.isValid()) {
-            qmlWarning(m_canvas) << "createCustomBrush(): Failed to create a brush from" << brushFile;
-            if (!file.startsWith(u':'))
-                m_failedBrushStamps.insert(brushFile, fileStamp(file));
-        }
-    }
-    // Also invalid ones, so that the warnings are not repeated in each paint
-    m_customBrushes.insert(brushFile, new QCanvasCustomBrush(brush));
-    return brush;
-}
-
-QCanvas2DContextEngineData::QCanvas2DContextEngineData(QV4::ExecutionEngine *v4)
-{
-    QV4::Scope scope(v4);
-
-    QV4::ScopedObject proto(scope, QCanvasJSContext2DPrototype::create(v4));
-    proto->defineAccessorProperty(QStringLiteral("strokeStyle"), QCanvasJSContext2D::method_get_strokeStyle, QCanvasJSContext2D::method_set_strokeStyle);
-    proto->defineAccessorProperty(QStringLiteral("font"), QCanvasJSContext2D::method_get_font, QCanvasJSContext2D::method_set_font);
-    proto->defineAccessorProperty(QStringLiteral("fillRule"), QCanvasJSContext2D::method_get_fillRule, QCanvasJSContext2D::method_set_fillRule);
-    proto->defineAccessorProperty(QStringLiteral("globalAlpha"), QCanvasJSContext2D::method_get_globalAlpha, QCanvasJSContext2D::method_set_globalAlpha);
-    proto->defineAccessorProperty(QStringLiteral("globalBrightness"), QCanvasJSContext2D::method_get_globalBrightness, QCanvasJSContext2D::method_set_globalBrightness);
-    proto->defineAccessorProperty(QStringLiteral("globalContrast"), QCanvasJSContext2D::method_get_globalContrast, QCanvasJSContext2D::method_set_globalContrast);
-    proto->defineAccessorProperty(QStringLiteral("globalSaturation"), QCanvasJSContext2D::method_get_globalSaturation, QCanvasJSContext2D::method_set_globalSaturation);
-    proto->defineAccessorProperty(QStringLiteral("lineCap"), QCanvasJSContext2D::method_get_lineCap, QCanvasJSContext2D::method_set_lineCap);
-    proto->defineAccessorProperty(QStringLiteral("globalCompositeOperation"), QCanvasJSContext2D::method_get_globalCompositeOperation, QCanvasJSContext2D::method_set_globalCompositeOperation);
-    proto->defineAccessorProperty(QStringLiteral("miterLimit"), QCanvasJSContext2D::method_get_miterLimit, QCanvasJSContext2D::method_set_miterLimit);
-    proto->defineAccessorProperty(QStringLiteral("fillStyle"), QCanvasJSContext2D::method_get_fillStyle, QCanvasJSContext2D::method_set_fillStyle);
-    proto->defineAccessorProperty(QStringLiteral("textBaseline"), QCanvasJSContext2D::method_get_textBaseline, QCanvasJSContext2D::method_set_textBaseline);
-    proto->defineAccessorProperty(QStringLiteral("textWrapMode"), QCanvasJSContext2D::method_get_textWrapMode, QCanvasJSContext2D::method_set_textWrapMode);
-    proto->defineAccessorProperty(QStringLiteral("lineJoin"), QCanvasJSContext2D::method_get_lineJoin, QCanvasJSContext2D::method_set_lineJoin);
-    proto->defineAccessorProperty(QStringLiteral("lineWidth"), QCanvasJSContext2D::method_get_lineWidth, QCanvasJSContext2D::method_set_lineWidth);
-    proto->defineAccessorProperty(QStringLiteral("textAlign"), QCanvasJSContext2D::method_get_textAlign, QCanvasJSContext2D::method_set_textAlign);
-    proto->defineAccessorProperty(QStringLiteral("direction"), QCanvasJSContext2D::method_get_textDirection, QCanvasJSContext2D::method_set_textDirection);
-    proto->defineAccessorProperty(QStringLiteral("lineDashOffset"), QCanvasJSContext2D::method_get_lineDashOffset, QCanvasJSContext2D::method_set_lineDashOffset);
-    proto->defineAccessorProperty(QStringLiteral("antialias"), QCanvasJSContext2D::method_get_antialias, QCanvasJSContext2D::method_set_antialias);
-    proto->defineAccessorProperty(QStringLiteral("textAntialias"), QCanvasJSContext2D::method_get_textAntialias, QCanvasJSContext2D::method_set_textAntialias);
-    proto->defineAccessorProperty(QStringLiteral("textLineHeight"), QCanvasJSContext2D::method_get_textLineHeight, QCanvasJSContext2D::method_set_textLineHeight);
-    proto->defineAccessorProperty(QStringLiteral("highQualityStroking"), QCanvasJSContext2D::method_get_highQualityStroking, QCanvasJSContext2D::method_set_highQualityStroking);
-    proto->defineAccessorProperty(QStringLiteral("windingEnforce"), QCanvasJSContext2D::method_get_windingEnforce, QCanvasJSContext2D::method_set_windingEnforce);
-    contextPrototype = proto;
-}
-
-QCanvas2DContextEngineData::~QCanvas2DContextEngineData()
-{
-}
-
-void QCanvas2DContext::popState()
-{
-    if (m_stateStack.isEmpty())
-        return;
-
-    QCanvas2DContext::State newState = m_stateStack.pop();
-
-    if (newState.globalAlpha != state.globalAlpha)
-        buffer()->setGlobalAlpha(newState.globalAlpha);
-
-    if (newState.globalBrightness != state.globalBrightness)
-        buffer()->setGlobalBrightness(newState.globalBrightness);
-
-    if (newState.globalContrast != state.globalContrast)
-        buffer()->setGlobalContrast(newState.globalContrast);
-
-    if (newState.globalSaturation != state.globalSaturation)
-        buffer()->setGlobalSaturation(newState.globalSaturation);
-
-    if (newState.globalCompositeOperation != state.globalCompositeOperation)
-        buffer()->setGlobalCompositeOperation(newState.globalCompositeOperation);
-
-    // The images of patterns and custom brush textures are resolved in the
-    // renderer, so such brushes compare equal here also with other images
-    auto styleChanged = [](const QCanvasBrush &newStyle, const QCanvasBrush &oldStyle) {
-        if (newStyle.type() == QCanvasBrush::BrushType::Invalid)
-            return false;
-        return newStyle != oldStyle || newStyle.type() == QCanvasBrush::BrushType::Custom
-                || newStyle.type() == QCanvasBrush::BrushType::ImagePattern;
-    };
-    if (styleChanged(newState.fillStyle, state.fillStyle))
-        buffer()->setFillStyle(newState.fillStyle);
-
-    if (styleChanged(newState.strokeStyle, state.strokeStyle))
-        buffer()->setStrokeStyle(newState.strokeStyle);
-
-    // The color is invalid when a brush is in use
-    if (newState.fillColor.isValid() && newState.fillColor != state.fillColor)
-        buffer()->setFillColor(newState.fillColor);
-
-    if (newState.strokeColor.isValid() && newState.strokeColor != state.strokeColor)
-        buffer()->setStrokeColor(newState.strokeColor);
-
-    if (newState.lineWidth != state.lineWidth)
-        buffer()->setLineWidth(newState.lineWidth);
-
-    if (newState.antialias != state.antialias)
-        buffer()->setAntialias(newState.antialias);
-
-    if (newState.textAntialias != state.textAntialias)
-        buffer()->setTextAntialias(newState.textAntialias);
-
-    if (newState.textLineHeight != state.textLineHeight)
-        buffer()->setTextLineHeight(newState.textLineHeight);
-
-    if (newState.textBaseline != state.textBaseline)
-        buffer()->setTextBaseline(newState.textBaseline);
-
-    if (newState.textWrapMode != state.textWrapMode)
-        buffer()->setTextWrapMode(newState.textWrapMode);
-
-    if (newState.textDirection != state.textDirection)
-        buffer()->setTextDirection(newState.textDirection);
-
-    if (newState.lineCap != state.lineCap)
-        buffer()->setLineCap(newState.lineCap);
-
-    if (newState.lineJoin != state.lineJoin)
-        buffer()->setLineJoin(newState.lineJoin);
-
-    if (newState.highQualityStroking != state.highQualityStroking)
-        buffer()->setHighQualityStroking(newState.highQualityStroking);
-
-    if (newState.windingEnforce != state.windingEnforce)
-        buffer()->setWindingEnforce(newState.windingEnforce);
-
-    if (newState.miterLimit != state.miterLimit)
-        buffer()->setMiterLimit(newState.miterLimit);
-
-    if (newState.clip != state.clip || newState.clipPath != state.clipPath)
-        buffer()->clip(newState.clip, newState.clipPath);
-
-    if (newState.lineDash != state.lineDash)
-        buffer()->setLineDash(newState.lineDash);
-
-    if (newState.lineDashOffset != state.lineDashOffset)
-        buffer()->setLineDashOffset(newState.lineDashOffset);
-
-    state = newState;
-    buffer()->restore();
-}
-
-void QCanvas2DContext::pushState()
-{
-    m_stateStack.push(state);
-    buffer()->save();
-}
-
-void QCanvas2DContext::reset()
-{
-    QCanvas2DContext::State newState;
-    m_stateStack.clear();
-    m_stateStack.push(newState);
-    popState();
-
-    // Note: CanvasPainter reset doesn't clear the view,
-    // should it be done here or not?
-    //m_buffer->clearRect(QRectF(0, 0, m_canvas->width(), m_canvas->height()));
-    buffer()->reset();
-}
-
-QV4::ExecutionEngine *QCanvas2DContext::v4Engine() const
-{
-    return m_v4engine;
-}
-
-void QCanvas2DContext::setV4Engine(QV4::ExecutionEngine *engine)
-{
-    if (m_v4engine != engine) {
-        m_v4engine = engine;
-
-        if (m_v4engine == nullptr)
-            return;
-
-        QCanvas2DContextEngineData *ed = engineData(engine);
-        QV4::Scope scope(engine);
-        QV4::Scoped<QCanvasJSContext2D> wrapper(scope, engine->memoryManager->allocate<QCanvasJSContext2D>());
-        QV4::ScopedObject p(scope, ed->contextPrototype.value());
-        wrapper->setPrototypeOf(p);
-        wrapper->d()->setContext(this);
-        m_v4value = wrapper;
-    }
+    m_buffer->removePathGroup(pathGroup);
 }
 
 QT_END_NAMESPACE

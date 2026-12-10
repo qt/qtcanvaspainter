@@ -328,12 +328,6 @@ public:
         bools << enabled;
     }
 
-    inline void clip(bool enabled, const QPainterPath &path)
-    {
-        commands << QCanvas2DContext::Clip;
-        bools << enabled;
-        paths << path;
-    }
     inline void clipRect(const QRectF &r)
     {
         commands << QCanvas2DContext::ClipRect;
@@ -495,7 +489,6 @@ private:
     QList<QColor> colors;
     QList<QTransform> matrixes;
     QList<QCanvasBrush> brushes;
-    QList<QPainterPath> paths;
     QList<QCanvasPath> canvasPaths;
     QList<QImage> images;
     QList<QFont> fonts;

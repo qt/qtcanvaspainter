@@ -53,7 +53,7 @@ Rectangle {
                 ctx.translate(cX, cY);
                 ctx.rotate(rotateAngle);
                 ctx.moveTo(0.5 * leafWidth, 0.5 * leafHeight);
-                ctx.ellipse(0, 0.5 * leafHeight, 0.5 * leafWidth, 0.5 * leafHeight, 0, 0, 2 * Math.PI);
+                ctx.ellipse(0, 0.5 * leafHeight, 0.5 * leafWidth, 0.5 * leafHeight);
                 ctx.translate(-cX, -cY);
             }
             ctx.lineWidth = 8;

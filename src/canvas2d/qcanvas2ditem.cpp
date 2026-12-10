@@ -22,7 +22,6 @@
 #include <QtQml/private/qv4scopedvalue_p.h>
 #include <QtQml/private/qv4jscall_p.h>
 #include <QtQml/private/qv4qobjectwrapper_p.h>
-#include <QtQml/private/qjsvalue_p.h>
 
 QT_BEGIN_NAMESPACE
 
@@ -338,7 +337,7 @@ void QCanvas2DItem::setContextType(const QString &contextType)
 }
 
 /*!
-    \qmlproperty object Canvas2D::context
+    \qmlproperty Canvas2DContext Canvas2D::context
     Holds the active drawing context.
 
     If the canvas is ready and there has been a successful call to getContext()
@@ -346,10 +345,10 @@ void QCanvas2DItem::setContextType(const QString &contextType)
     this property will contain the current drawing context, otherwise null.
 */
 
-QJSValue QCanvas2DItem::context() const
+QCanvas2DContext *QCanvas2DItem::context() const
 {
     Q_D(const QCanvas2DItem);
-    return d->context ? QJSValuePrivate::fromReturnedValue(d->context->v4value()) : QJSValue();
+    return d->context;
 }
 
 bool QCanvas2DItem::isPaintConnected()
@@ -520,15 +519,15 @@ QCanvas2DCommandBuffer *QCanvas2DItem::takeCcb()
 }
 
 /*!
-    \qmlmethod object Canvas2D::getContext(string contextId, ... args)
+    \qmlmethod Canvas2DContext Canvas2D::getContext(string contextId, object options)
 
     Returns a drawing context, or \c null if no context is available.
 
     The \a contextId parameter names the required context. The Canvas2D item
     will return a context that implements the required drawing mode. After the
     first call to getContext, any subsequent call to getContext with the same
-    contextId will return the same context object. Any additional arguments
-    (\a args) are currently ignored.
+    contextId will return the same context object. The \a options are
+    currently ignored.
 
     If the context type is not supported or the canvas has previously been
     requested to provide a different and incompatible context type, \c null
@@ -538,41 +537,24 @@ QCanvas2DCommandBuffer *QCanvas2DItem::takeCcb()
 
 */
 
-void QCanvas2DItem::getContext(QQmlV4FunctionPtr args)
+QCanvas2DContext *QCanvas2DItem::getContext(const QString &contextId, const QVariantMap &options)
 {
     Q_D(QCanvas2DItem);
-
-    QV4::Scope scope(args->v4engine());
-    QV4::ScopedString str(scope, (*args)[0]);
-    if (!str) {
-        qmlWarning(this) << "getContext should be called with a string naming the required context type";
-        args->setReturnValue(QV4::Encode::null());
-        return;
-    }
+    Q_UNUSED(options);
 
     if (!d->available) {
         qmlWarning(this) << "Unable to use getContext() at this time, please wait for available: true";
-        args->setReturnValue(QV4::Encode::null());
-        return;
+        return nullptr;
     }
 
-    QString contextId = str->toQString();
-
-    if (d->context != nullptr) {
-        if (d->context->contextNames().contains(contextId, Qt::CaseInsensitive)) {
-            args->setReturnValue(d->context->v4value());
-            return;
-        }
-
+    if (d->context) {
+        if (QCanvas2DContext::isContextName(contextId))
+            return d->context;
         qmlWarning(this) << "Canvas already initialized with a different context type";
-        args->setReturnValue(QV4::Encode::null());
-        return;
+        return nullptr;
     }
 
-    if (createContext(contextId))
-        args->setReturnValue(d->context->v4value());
-    else
-        args->setReturnValue(QV4::Encode::null());
+    return createContext(contextId) ? d->context : nullptr;
 }
 
 /*!
@@ -797,26 +779,16 @@ bool QCanvas2DItem::createContext(const QString &contextType)
     if (!window())
         return false;
 
-    if (contextType == QStringLiteral("2d")) {
-        if (d->contextType.compare(QStringLiteral("2d"), Qt::CaseInsensitive) != 0)  {
-            d->contextType = QStringLiteral("2d");
-            emit contextTypeChanged(); // XXX: can't be in setContextType()
-        }
-        initializeContext(new QCanvas2DContext(this));
-        return true;
+    if (!QCanvas2DContext::isContextName(contextType))
+        return false;
+
+    if (d->contextType.compare(QStringLiteral("2d"), Qt::CaseInsensitive) != 0)  {
+        d->contextType = QStringLiteral("2d");
+        emit contextTypeChanged(); // XXX: can't be in setContextType()
     }
-
-    return false;
-}
-
-void QCanvas2DItem::initializeContext(QCanvas2DContext *context, const QVariantMap &args)
-{
-    Q_D(QCanvas2DItem);
-
-    d->context = context;
-    d->context->init(this, args);
-    d->context->setV4Engine(qmlEngine(this)->handle());
+    d->context = new QCanvas2DContext(this);
     emit contextChanged();
+    return true;
 }
 
 /*!
