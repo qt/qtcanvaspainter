@@ -73,11 +73,12 @@ private:
 class Q_CANVAS2D_EXPORT QCanvas2DItem : public QQuickItem
 {
     Q_OBJECT
+    Q_MOC_INCLUDE("qcanvas2dcontext_p.h")
     Q_PROPERTY(QColor fillColor READ fillColor WRITE setFillColor NOTIFY fillColorChanged FINAL)
     Q_PROPERTY(bool alphaBlending READ alphaBlending WRITE setAlphaBlending NOTIFY alphaBlendingChanged FINAL)
     Q_PROPERTY(bool available READ isAvailable NOTIFY availableChanged FINAL)
     Q_PROPERTY(QString contextType READ contextType WRITE setContextType NOTIFY contextTypeChanged FINAL)
-    Q_PROPERTY(QJSValue context READ context NOTIFY contextChanged FINAL)
+    Q_PROPERTY(QCanvas2DContext *context READ context NOTIFY contextChanged FINAL)
     Q_PROPERTY(QSize textureSize READ textureSize WRITE setTextureSize NOTIFY textureSizeChanged FINAL REVISION(6, 13))
     QML_NAMED_ELEMENT(Canvas2D)
 
@@ -104,12 +105,13 @@ public:
     QString contextType() const;
     void setContextType(const QString &contextType);
 
-    QJSValue context() const;
+    QCanvas2DContext *context() const;
 
     QSize textureSize() const;
     void setTextureSize(QSize size);
 
-    Q_INVOKABLE void getContext(QQmlV4FunctionPtr args);
+    Q_INVOKABLE QCanvas2DContext *getContext(const QString &contextId,
+                                             const QVariantMap &options = {});
 
     Q_INVOKABLE void requestAnimationFrame(QQmlV4FunctionPtr args);
     Q_INVOKABLE void cancelRequestAnimationFrame(QQmlV4FunctionPtr args);
@@ -167,7 +169,6 @@ private:
     Q_DECLARE_PRIVATE(QCanvas2DItem)
     Q_INVOKABLE void delayedCreate();
     bool createContext(const QString &contextType);
-    void initializeContext(QCanvas2DContext *context, const QVariantMap &args = QVariantMap());
     bool isPaintConnected();
 };
 

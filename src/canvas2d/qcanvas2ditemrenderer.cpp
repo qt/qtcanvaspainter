@@ -49,7 +49,6 @@ void QCanvas2DItemRenderer::synchronizeData(QCanvasPainterItem *item)
         rects = ccb->rects;
         colors = ccb->colors;
         matrixes = ccb->matrixes;
-        paths = ccb->paths;
         canvasPaths = ccb->canvasPaths;
         images = ccb->images;
         fonts = ccb->fonts;
@@ -338,16 +337,6 @@ void QCanvas2DItemRenderer::paint(QCanvasPainter *painter)
             m_painter->setWindingEnforce(m_state.windingEnforce);
             break;
         }
-        case QCanvas2DContext::Clip:
-        {
-            m_state.clip = takeBool();
-            m_state.clipPath = takePath();
-            if (m_state.clip)
-                m_painter->setClipRect(m_state.clipPath.controlPointRect());
-            else
-                m_painter->resetClipping();
-            break;
-        }
         case QCanvas2DContext::ClipRect:
         {
             QRectF r = takeRect();
@@ -595,7 +584,6 @@ void QCanvas2DItemRenderer::reset()
     colorIdx = 0;
     matrixIdx = 0;
     brushIdx = 0;
-    pathIdx = 0;
     canvasPathIdx = 0;
     imageIdx = 0;
     fontIdx = 0;

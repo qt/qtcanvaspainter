@@ -37,7 +37,6 @@ void QCanvas2DCommandBuffer::clearBuffers()
     rects.clear();
     colors.clear();
     matrixes.clear();
-    paths.clear();
     canvasPaths.clear();
     images.clear();
     fonts.clear();
