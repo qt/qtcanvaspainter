@@ -2391,7 +2391,7 @@ QV4::ReturnedValue QCanvasJSContext2DPrototype::method_createRadialGradient(cons
     \qmlmethod conicalgradient2d Canvas2DContext::createConicalGradient(real x, real y, real angle)
 
     Returns a \l{conicalgradient2d} object that represents a conical gradient that
-    interpolates colors counter-clockwise around a center point (\a x, \a y)
+    interpolates colors clockwise around a center point (\a x, \a y)
     with a start angle \a angle in units of radians.
 
     \table
