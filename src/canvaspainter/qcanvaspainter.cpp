@@ -117,8 +117,6 @@ Q_LOGGING_CATEGORY(QC_INFO, "qt.qcpainter.general")
     \list
     \li Clipping: All clipping is (transformed) rectangle and clipping to path shapes
     is not supported.
-    \li Dashes: Strokes are always solid lines, dashed/dotted stroke patterns are
-    not supported.
     \li Path testing: There are no isPointInPath() or isPointInStroke() methods.
     \li Text stroking: No support for outline stroking of text.
     \li Filter: Canvas SVG filter effects are not supported.
